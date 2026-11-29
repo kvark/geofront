@@ -176,6 +176,23 @@ impl Mission {
         }
     }
 
+    /// Checks a selected target without spending movement or consuming pilot stress.
+    pub(crate) fn attack_target(
+        &self,
+        attacker: &Mech,
+        target_id: u32,
+    ) -> Result<(IVec2, i32), &'static str> {
+        let target = self.mech(target_id).ok_or("Unknown target")?;
+        if target.destroyed {
+            return Err("Target already destroyed");
+        }
+        let dist = Grid::manhattan(attacker.position, target.position);
+        if dist > attacker.attack_range() {
+            return Err("Out of range");
+        }
+        Ok((target.position, dist))
+    }
+
     pub fn apply_action(&mut self, action: Action) -> Result<ApplyResult, String> {
         match action {
             Action::Move { unit_id, to } => {
@@ -245,43 +262,21 @@ impl Mission {
                     return Err("Not this team's turn".into());
                 }
 
-                let (attacker_pos, facing, firepower, name, range, destroyed, pilot_id) = {
-                    let a = self.mech(attacker_id).ok_or("Unknown attacker")?;
-                    (
-                        a.position,
-                        a.facing,
-                        a.firepower(),
-                        a.name.clone(),
-                        a.attack_range(),
-                        a.destroyed,
-                        a.pilot_id,
-                    )
-                };
-                if destroyed {
+                let a = self.mech(attacker_id).ok_or("Unknown attacker")?;
+                if a.destroyed {
                     return Err("Attacker destroyed".into());
                 }
-                {
-                    let a = self.mech(attacker_id).ok_or("Unknown attacker")?;
-                    if !a.can_act() {
-                        return Err("Already acted".into());
-                    }
+                if !a.can_act() {
+                    return Err("Already acted".into());
                 }
+                let (tpos, dist) = self.attack_target(a, target_id)?;
+                let (attacker_pos, facing, firepower, name, pilot_id) =
+                    (a.position, a.facing, a.firepower(), a.name.clone(), a.pilot_id);
 
                 if matches!(team, Team::Player) && self.try_refuse(attacker_id, "attack") {
                     return Ok(ApplyResult::Skipped);
                 }
 
-                let (tpos, target_destroyed) = {
-                    let target = self.mech(target_id).ok_or("Unknown target")?;
-                    (target.position, target.destroyed)
-                };
-                if target_destroyed {
-                    return Err("Target already destroyed".into());
-                }
-                let dist = Grid::manhattan(attacker_pos, tpos);
-                if dist > range {
-                    return Err("Out of range".into());
-                }
                 let look = facing.delta();
                 let toward = IVec2::new(
                     (tpos.x - attacker_pos.x).signum(),
@@ -1527,6 +1522,56 @@ mod tests {
             "log: {:?}",
             m.log
         );
+    }
+
+    #[test]
+    fn invalid_attacks_preserve_the_next_pilot_response() {
+        for (target_id, destroyed, error) in [
+            (11, false, "Out of range"),
+            (10, true, "Target already destroyed"),
+            (999, false, "Unknown target"),
+        ] {
+            for will_refuse in [true, false] {
+                let mut m = Mission::new_skirmish();
+                if destroyed {
+                    m.mech_mut(target_id).unwrap().destroyed = true;
+                }
+                // The turn-two roll (0.34) lies between the two refusal chances.
+                m.turn = 2;
+                let pilot = m.pilot_mut(0).unwrap();
+                pilot.stress = if will_refuse { 1.0 } else { 0.0 };
+                pilot.loyalty = if will_refuse { 0.0 } else { 1.0 };
+                pilot.sync = 0.2;
+                pilot.pending_refuse = true;
+                let movement = m.mech(0).unwrap().move_left;
+                let log_len = m.log.len();
+                let fx_len = m.pending_fx.len();
+                let order = |target_id| Action::Attack {
+                    attacker_id: 0,
+                    target_id,
+                    limb: LimbKind::Torso,
+                };
+
+                assert_eq!(m.apply_action(order(target_id)), Err(error.into()));
+                assert!(m.pilot(0).unwrap().pending_refuse);
+                assert!(!m.mech(0).unwrap().acted);
+                assert_eq!(m.mech(0).unwrap().move_left, movement);
+                assert_eq!(m.log.len(), log_len);
+                assert_eq!(m.pending_fx.len(), fx_len);
+                assert!(m.pilot_flash.is_none());
+
+                if destroyed {
+                    m.mech_mut(10).unwrap().destroyed = false;
+                }
+                let result = if will_refuse {
+                    ApplyResult::Skipped
+                } else {
+                    ApplyResult::Done
+                };
+                assert_eq!(m.apply_action(order(10)), Ok(result));
+                assert!(!m.pilot(0).unwrap().pending_refuse);
+            }
+        }
     }
 
     #[test]
