@@ -446,7 +446,9 @@ fn battle_panel(
         matches!(mission.phase, TurnPhase::Player) && !mission.is_won() && !mission.is_lost();
     let mech = mission.mech(*selected_player);
     let can_move = can_act && mech.map(|m| m.can_move()).unwrap_or(false);
-    let can_fire = can_act && mech.map(|m| m.can_act()).unwrap_or(false);
+    let can_order = can_act && mech.is_some_and(|m| m.can_act());
+    let target = mech.map(|m| mission.attack_target(m, *selected_enemy));
+    let can_fire = can_order && target.is_some_and(|t| t.is_ok());
 
     ui.horizontal(|ui| {
         let mut pick = None;
@@ -460,10 +462,10 @@ fn battle_panel(
         pick = pick.or(step(ui, "E", Facing::East, can_move));
         pick = pick.or(step(ui, "S", Facing::South, can_move));
         ui.separator();
-        if ui.add_enabled(can_fire, egui::Button::new("↺")).clicked() {
+        if ui.add_enabled(can_order, egui::Button::new("↺")).clicked() {
             pick = Some(HudAction::Rotate(-1));
         }
-        if ui.add_enabled(can_fire, egui::Button::new("↻")).clicked() {
+        if ui.add_enabled(can_order, egui::Button::new("↻")).clicked() {
             pick = Some(HudAction::Rotate(1));
         }
         if pick.is_some() {
@@ -489,6 +491,21 @@ fn battle_panel(
         }
     });
 
+    if let Some((mech, target)) = mech.zip(target) {
+        let range = mech.attack_range();
+        match target {
+            Ok((_, distance)) => {
+                ui.colored_label(NERV_DIM, format!("Range: {distance} / {range} tiles"));
+            }
+            Err("Out of range") => {
+                ui.colored_label(NERV_AMBER, format!("Out of range (weapon: {range} tiles)"));
+            }
+            Err(reason) => {
+                ui.colored_label(NERV_AMBER, reason);
+            }
+        }
+    }
+
     ui.horizontal(|ui| {
         if ui
             .add_enabled(can_fire, egui::Button::new("Attack"))
@@ -501,7 +518,7 @@ fn battle_panel(
             });
         }
         if ui
-            .add_enabled(can_fire, egui::Button::new("Wait"))
+            .add_enabled(can_order, egui::Button::new("Wait"))
             .clicked()
         {
             requested = Some(HudAction::Wait);
