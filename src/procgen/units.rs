@@ -627,6 +627,8 @@ pub struct Anim {
     pub walk: f32,
     /// 0 standing .. 1 walking.
     pub moving: f32,
+    /// Forward lean from acceleration: + speeding up, - braking.
+    pub lean: f32,
     /// Wind-up progress 0..1 (0 when not winding up).
     pub wind: f32,
     /// Strike progress 0..1, negative when not striking.
@@ -685,7 +687,7 @@ fn humanoid(a: &Anim, big: bool) -> Pose {
     let d = ease(a.dead);
     let swing = if big { 1.15 } else { 1.0 };
 
-    rots[H_PELVIS] = ry(0.07 * s) * rx(-0.05 * a.hit);
+    rots[H_PELVIS] = ry(0.10 * s) * rz(0.04 * c) * rx(-0.05 * a.hit);
     let lean = 0.025 * idle - 0.22 * a.wind + 0.32 * bump(k) - 0.3 * a.hit + 0.85 * d;
     rots[H_TORSO] = rx(lean) * ry(-0.18 * p - 0.08 * s);
     rots[H_HEAD] = rx(0.03 * (a.t * 0.9).sin() - 0.32 * a.hit + 0.45 * d) * ry(0.1 * (a.t * 0.45).sin());
@@ -711,9 +713,12 @@ fn humanoid(a: &Anim, big: bool) -> Pose {
     rots[H_LEG_R + 1] = rx(lerp(kr, 2.0, d));
 
     let drop = if big { 1.0 } else { 0.85 };
+    // Gait: each footfall dips the pelvis, and the whole body leans into
+    // the walk (more when speeding up, less when braking).
+    let stride = if big { 0.12 } else { 0.10 };
     Pose {
-        dy: -0.04 * s.abs() - drop * d,
-        pitch: 0.0,
+        dy: -stride * s.abs() - drop * d,
+        pitch: (0.05 * a.moving + 0.07 * a.lean) * (1.0 - d),
         rots,
     }
 }
@@ -742,7 +747,7 @@ fn arthropod(a: &Anim, n: usize) -> Pose {
             rots[base + j] = rx(idle * (1.0 - 0.7 * d) - lash + cock * if j == 0 { 1.0 } else { 0.4 }) * rz(side_sw * side);
         }
     }
-    Pose { dy: -0.25 * d, pitch: 0.0, rots }
+    Pose { dy: -0.25 * d - 0.04 * a.walk.sin().abs() * a.moving, pitch: 0.04 * a.lean * (1.0 - d), rots }
 }
 
 pub fn pose(kind: UnitKind, a: &Anim) -> Pose {
@@ -819,7 +824,7 @@ mod tests {
         for kind in KINDS {
             let n = build(kind).parts.len();
             let rest = pose(kind, &Anim::default());
-            let busy = pose(kind, &Anim { t: 1.3, walk: 1.0, moving: 1.0, wind: 0.5, strike: 0.3, hit: 0.5, dead: 0.5 });
+            let busy = pose(kind, &Anim { t: 1.3, walk: 1.0, moving: 1.0, lean: 0.5, wind: 0.5, strike: 0.3, hit: 0.5, dead: 0.5 });
             assert_eq!(busy.rots.len(), n);
             assert!(busy.rots.iter().all(|q| q.is_finite()));
             assert!(busy.rots.iter().zip(&rest.rots).any(|(a, b)| a.dot(*b) < 0.999), "{kind:?} animates");

@@ -254,6 +254,7 @@ struct Game {
     selected_limb: LimbKind,
     /// Seconds remaining of impact framing after an attack.
     impact_timer: f32,
+    cam_smoother: render::CamSmoother,
     /// Delay between queued enemy actions.
     enemy_step_timer: f32,
     fly: render::FlyCam,
@@ -416,6 +417,7 @@ impl Game {
             selected_enemy: 10,
             selected_limb: LimbKind::Torso,
             impact_timer: 0.0,
+            cam_smoother: render::CamSmoother::default(),
             enemy_step_timer: 0.0,
             fly,
             keys: render::MoveInput::default(),
@@ -790,12 +792,21 @@ impl Game {
         let camera = if self.fly.piloted || self.view_mode != render::ViewMode::Battle {
             self.fly.camera()
         } else {
-            render::combat_camera(
+            self.cam_smoother.step(
                 &self.mission,
                 self.selected_player,
                 self.selected_enemy,
                 self.impact_timer,
                 self.arena.camera_punch(),
+                {
+                    let size = self.window.inner_size();
+                    let w = size.width.max(1) as f32;
+                    render::CamView {
+                        aspect: w / size.height.max(1) as f32,
+                        hud_frac: (360.0 * self.window.scale_factor() as f32 / w).clamp(0.0, 0.5),
+                    }
+                },
+                dt,
             )
         };
 
