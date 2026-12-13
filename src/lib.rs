@@ -3,6 +3,7 @@
 mod base;
 mod characters;
 mod combat;
+mod hud;
 mod procgen;
 mod render;
 mod ui;
@@ -261,6 +262,7 @@ struct Game {
     selected_player: u32,
     selected_enemy: u32,
     selected_limb: LimbKind,
+    magi: hud::Magi,
     /// Seconds remaining of impact framing after an attack.
     impact_timer: f32,
     cam_smoother: render::CamSmoother,
@@ -423,6 +425,7 @@ impl Game {
             selected_player: 0,
             selected_enemy: 10,
             selected_limb: LimbKind::Torso,
+            magi: hud::Magi::new(),
             impact_timer: 0.0,
             cam_smoother: render::CamSmoother::default(),
             enemy_step_timer: 0.0,
@@ -780,6 +783,8 @@ impl Game {
                         &mut self.show_help,
                     );
                 });
+            let (view, limb) = (self.view_mode, self.selected_limb);
+            self.magi.show(egui_ctx, &self.mission, view, self.selected_player, self.selected_enemy, limb, dt);
         });
 
         if let Some(action) = hud_action {
@@ -815,6 +820,7 @@ impl Game {
             )
         };
 
+        self.magi.set_camera(&camera);
         self.engine.render(
             &camera,
             &primitives,
@@ -846,8 +852,9 @@ impl Game {
                 } else {
                     info!("AUTOPLAY: DEFEAT on turn {}", self.mission.turn);
                 }
-                // Quit shortly after the verdict; the autoplay floor is only a cap.
-                let soon = self.started_at.elapsed().as_secs_f32() + 2.0;
+                // Quit shortly after the verdict (once the kill cross has played out);
+                // the autoplay floor is only a cap.
+                let soon = self.started_at.elapsed().as_secs_f32() + 3.2;
                 self.quit_after = Some(self.quit_after.map_or(soon, |t| t.min(soon)));
             }
             return;
