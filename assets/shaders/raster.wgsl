@@ -269,9 +269,9 @@ fn dusk_sky(dir: vec3<f32>, cam_low: f32, sun_in: vec3<f32>, clouds: bool) -> ve
     let sd = max(dot(dir, sun), 0.0);
     let glow = pow(sd, 4.0);
     let core = pow(sd, 40.0);
-    let low = mix(vec3<f32>(1.55, 0.38, 0.36), vec3<f32>(3.4, 1.1, 0.22), glow);
-    let shelf = mix(vec3<f32>(0.46, 0.13, 0.55), vec3<f32>(1.7, 0.42, 0.34), glow);
-    let indigo = vec3<f32>(0.03, 0.04, 0.2);
+    let low = mix(vec3<f32>(2.05, 0.62, 0.24), vec3<f32>(3.6, 1.25, 0.2), glow);
+    let shelf = mix(vec3<f32>(0.95, 0.24, 0.32), vec3<f32>(2.3, 0.6, 0.26), glow);
+    let indigo = vec3<f32>(0.05, 0.04, 0.16);
     var c = mix(low, shelf, smoothstep(0.0, 0.2, e));
     c = mix(c, indigo, smoothstep(0.16, 0.8, e));
     if (clouds) {
@@ -281,8 +281,8 @@ fn dusk_sky(dir: vec3<f32>, cam_low: f32, sun_in: vec3<f32>, clouds: bool) -> ve
             + 0.5 * sin(p.x * 3.1 - p.y * 1.1);
         let body = smoothstep(0.28, 0.4, w) * smoothstep(0.02, 0.1, e) * (1.0 - smoothstep(0.35, 0.65, e));
         let rim = smoothstep(0.28, 0.4, w) - smoothstep(0.48, 0.6, w);
-        let lit = mix(vec3<f32>(0.9, 0.22, 0.4), vec3<f32>(3.0, 0.95, 0.3), glow);
-        let under = vec3<f32>(0.22, 0.07, 0.3);
+        let lit = mix(vec3<f32>(1.4, 0.34, 0.26), vec3<f32>(3.2, 1.05, 0.26), glow);
+        let under = vec3<f32>(0.36, 0.09, 0.16);
         let cloud_col = mix(under, lit, clamp(0.35 + rim * 0.9 + glow * 0.6, 0.0, 1.0));
         c = mix(c, cloud_col, body * 0.78);
     }
@@ -479,7 +479,7 @@ fn raster_fs(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
     let spec = brdf.specular / max(spec_l, 1e-4) * cel_step(0.35, spec_l * shadow_hard) * 0.35;
     let light = (mat.diffuse_albedo * key + spec) * frame_params.light_color.xyz;
     // Shadow band leans cool violet (anime dusk), not neutral gray.
-    let ambient = evaluate_ambient(mat) * frame_params.ambient_color.xyz * vec3<f32>(0.92, 0.9, 1.12);
+    let ambient = evaluate_ambient(mat) * frame_params.ambient_color.xyz * vec3<f32>(1.0, 0.92, 1.0);
     // Quaternius mechs ship base_color_factor=1.45 and a flat 0.14 gray
     // emissive. Blade multiplies color_tint into base_color only, so that
     // gray emissive was a white floor under pale plates and a gray haze
@@ -535,7 +535,7 @@ fn raster_fs(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
     // Procedural towers: hemispheric sky fill so the shadow side reads cool
     // blue-grey concrete (as in the Rebuild frames), not a black cut-out.
     let hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-    let sky_fill = mat.diffuse_albedo * mix(vec3<f32>(0.14, 0.11, 0.12), vec3<f32>(0.24, 0.32, 0.5), hemi) * select(0.0, 1.0, pclass > 0);
+    let sky_fill = mat.diffuse_albedo * mix(vec3<f32>(0.09, 0.06, 0.06), vec3<f32>(0.22, 0.24, 0.32), hemi) * select(0.0, 1.0, pclass > 0);
     var color = ambient + light + local + emissive + rim_col + window_col + proc_emit + sky_fill;
 
     // Light depth haze toward warm dusk. Lower density than the previous 0.38
@@ -548,7 +548,7 @@ fn raster_fs(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
     let sky_fog = dusk_sky(normalize(vec3<f32>(to_p.x, 0.03, to_p.z)), cam_low, frame_params.light_dir.xyz, false);
     let far_fog = smoothstep(60.0, 300.0, dist);
     let mid_fog = smoothstep(18.0, 110.0, dist);
-    let fog_col = mix(mix(vec3<f32>(0.95, 0.38, 0.18), sky_fog * vec3<f32>(0.42, 0.48, 0.62), mid_fog), sky_fog, far_fog);
+    let fog_col = mix(mix(vec3<f32>(0.95, 0.38, 0.18), sky_fog * vec3<f32>(0.62, 0.5, 0.44), mid_fog), sky_fog, far_fog);
     let fog_amt = mix(clamp(fog_t, 0.0, 0.22) * mix(1.0, 0.65, mid_fog), 0.94, far_fog);
     color = mix(color, fog_col, fog_amt);
 
@@ -556,7 +556,7 @@ fn raster_fs(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
     // Stronger midtone contrast in the street camera; surface overview keeps
     // the milder S-curve so the already-dusk establishing shot does not crush.
     let contrast = mapped * mapped * (3.0 - 2.0 * mapped);
-    let graded = mix(mapped, contrast, mix(0.22, 0.42, cam_low));
+    let graded = mix(mapped, contrast, mix(0.4, 0.5, cam_low));
     return vec4<f32>(encode_surface_color(graded, frame_params.settings.y > 0.5), 1.0);
 }
 

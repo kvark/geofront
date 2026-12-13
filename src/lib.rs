@@ -196,9 +196,9 @@ fn dusk_raster_config(battle: bool) -> blade_render::RasterConfig {
                 z: 0.20,
             },
             mint::Vector3 {
-                x: 0.024,
+                x: 0.028,
                 y: 0.022,
-                z: 0.058,
+                z: 0.045,
             },
             0.90,
         )
@@ -210,11 +210,11 @@ fn dusk_raster_config(battle: bool) -> blade_render::RasterConfig {
                 z: 0.92,
             },
             mint::Vector3 {
-                x: 0.055,
-                y: 0.05,
-                z: 0.12,
+                x: 0.08,
+                y: 0.052,
+                z: 0.07,
             },
-            0.72,
+            0.8,
         )
     };
     blade_render::RasterConfig {
