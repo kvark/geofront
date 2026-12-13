@@ -1,0 +1,478 @@
+//! G3 MAGI / NERV overlay. Purely presentational: it paints over the 3D
+//! view (left of the side HUD) and never takes input, so the existing
+//! controls keep working. Elements:
+//! - MAGI three-panel verdict for the selected attack,
+//! - condensed warning banners (PATTERN BLUE, EMERGENCY),
+//! - a NERV-style sync-ratio gauge,
+//! - world-space callout tags over units and Angels.
+
+mod draw;
+
+use crate::combat::{Grid, Mission, TurnPhase};
+use crate::render::{cell_to_world, ViewMode};
+use crate::units::{LimbKind, Mech, Team};
+use draw::*;
+use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Vec2};
+use glam::{Quat, Vec3};
+
+/// Width of the side HUD panel in lib.rs.
+const HUD_WIDTH: f32 = 360.0;
+const PATTERN_SECS: f32 = 4.5;
+const EMERGENCY_SECS: f32 = 3.5;
+/// City protection (percent) below which EMERGENCY is raised.
+const CITY_EMERGENCY: f32 = 40.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Banner {
+    PatternBlue,
+    Emergency,
+    /// Harness only: no banners (steady-state screenshots).
+    Off,
+}
+
+pub struct Magi {
+    clock: f32,
+    angels: usize,
+    was_battle: bool,
+    pattern_t: f32,
+    emergency_t: f32,
+    emergency_on: bool,
+    camera: Option<(Vec3, Quat, f32)>,
+    /// Harness only (screenshots): GEOFRONT_MAGI_BANNER=pattern|emergency
+    /// keeps that banner up, =off hides them.
+    forced: Option<Banner>,
+}
+
+struct Vote {
+    name: &'static str,
+    num: u8,
+    ok: Option<bool>,
+    line: String,
+}
+
+impl Magi {
+    pub fn new() -> Self {
+        let forced = std::env::var("GEOFRONT_MAGI_BANNER").ok().and_then(|v| match v.as_str() {
+            "pattern" => Some(Banner::PatternBlue),
+            "emergency" => Some(Banner::Emergency),
+            "off" => Some(Banner::Off),
+            _ => None,
+        });
+        Self {
+            clock: 0.0,
+            angels: 0,
+            was_battle: false,
+            pattern_t: 0.0,
+            emergency_t: 0.0,
+            emergency_on: false,
+            camera: None,
+            forced,
+        }
+    }
+
+    /// Remember the camera of the frame so world tags line up next frame.
+    pub fn set_camera(&mut self, cam: &blade_engine::FrameCamera) {
+        let o = cam.transform.orientation;
+        let q = Quat::from_xyzw(o.v.x, o.v.y, o.v.z, o.s);
+        self.camera = Some((Vec3::from(cam.transform.position), q, cam.fov_y));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        mission: &Mission,
+        view: ViewMode,
+        player: u32,
+        enemy: u32,
+        limb: LimbKind,
+        dt: f32,
+    ) {
+        self.clock = (self.clock + dt) % 600.0;
+        let battle = view == ViewMode::Battle;
+        let angels = mission.living_mechs(Team::Enemy).filter(|m| m.alien.is_some()).count();
+        if battle && (!self.was_battle || angels > self.angels) && angels > 0 {
+            self.pattern_t = PATTERN_SECS;
+        }
+        self.was_battle = battle;
+        self.angels = angels;
+        let danger = mission.city_hp < CITY_EMERGENCY
+            || mission.living_mechs(Team::Player).any(|m| m.is_near_death());
+        if danger && !self.emergency_on {
+            self.emergency_t = EMERGENCY_SECS;
+        }
+        self.emergency_on = danger;
+        self.pattern_t = (self.pattern_t - dt).max(0.0);
+        self.emergency_t = (self.emergency_t - dt).max(0.0);
+        if !battle {
+            return;
+        }
+
+        let screen = ctx.content_rect();
+        // The side HUD is a fixed 360-point panel on the right.
+        let view_rect = Rect::from_min_max(screen.min, Pos2::new(screen.max.x - HUD_WIDTH, screen.max.y));
+        if view_rect.width() < 120.0 || view_rect.height() < 120.0 {
+            return;
+        }
+        let painter = ctx
+            .layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("magi-overlay")))
+            .with_clip_rect(view_rect);
+        let s = (view_rect.height() / 540.0).clamp(0.75, 1.6);
+
+        self.tags(&painter, mission, screen, player, enemy, s);
+        let votes = votes(mission, player, enemy, limb);
+        self.magi_panel(&painter, view_rect, &votes, mission, s);
+        if let Some(m) = mission.mech(player) {
+            if let Some(pilot) = m.pilot_id.and_then(|id| mission.pilot(id)) {
+                self.sync_gauge(&painter, view_rect, &m.name, &pilot.name, pilot.sync, pilot.stress, s);
+            }
+        }
+        if self.emergency_on {
+            self.emergency_strip(&painter, view_rect, s);
+        }
+        let banner = match self.forced {
+            Some(b) => Some((b, 1.0, 2.0)),
+            None if self.emergency_t > 0.0 => {
+                Some((Banner::Emergency, self.emergency_t, EMERGENCY_SECS - self.emergency_t))
+            }
+            None if self.pattern_t > 0.0 => {
+                Some((Banner::PatternBlue, self.pattern_t, PATTERN_SECS - self.pattern_t))
+            }
+            None => None,
+        };
+        if let Some((b, left, age)) = banner.filter(|(b, _, _)| *b != Banner::Off) {
+            self.banner(&painter, view_rect, b, left, age, angels, s);
+        }
+    }
+
+    /// Project a world point to screen points (full window, since the 3D
+    /// view spans the whole window under the side HUD).
+    fn project(&self, screen: Rect, p: Vec3) -> Option<Pos2> {
+        let (eye, q, fov) = self.camera?;
+        let fwd = q * -Vec3::Z;
+        let up = q * Vec3::Y;
+        let right = fwd.cross(up);
+        let d = p - eye;
+        let depth = d.dot(fwd);
+        if depth < 0.5 {
+            return None;
+        }
+        let half = (fov * 0.5).tan();
+        let aspect = screen.width() / screen.height().max(1.0);
+        let x = d.dot(right) / depth / (half * aspect);
+        let y = d.dot(up) / depth / half;
+        Some(Pos2::new(
+            screen.min.x + (x + 1.0) * 0.5 * screen.width(),
+            screen.min.y + (1.0 - y) * 0.5 * screen.height(),
+        ))
+    }
+
+    fn tags(&self, p: &Painter, mission: &Mission, screen: Rect, player: u32, enemy: u32, s: f32) {
+        for m in mission.mechs.iter().filter(|m| !m.destroyed) {
+            let angel = m.alien.is_some();
+            let top = if m.team == Team::Player { 4.2 } else { 4.6 };
+            let Some(anchor) = self.project(screen, cell_to_world(m.position) + Vec3::Y * top) else {
+                continue;
+            };
+            let selected = m.id == player || m.id == enemy;
+            let col = if angel {
+                RED
+            } else if m.team == Team::Player {
+                AMBER
+            } else {
+                ORANGE
+            };
+            let col = if selected { col } else { with_alpha(col, 0.7) };
+            let elbow = anchor + Vec2::new(14.0, -16.0) * s;
+            let tip = elbow + Vec2::new(10.0 * s, 0.0);
+            p.line_segment([anchor, elbow], st(1.2, col));
+            p.line_segment([elbow, tip], st(1.2, col));
+            p.circle_filled(anchor, 2.2 * s, col);
+            let (title, sub) = tag_text(mission, m);
+            let size = 13.0 * s;
+            let tg = p.layout_no_wrap(title.clone(), FontId::proportional(size), col);
+            let w = tg.size().x * 0.8 + 26.0 * s;
+            let h = 17.0 * s;
+            let r = Rect::from_min_size(Pos2::new(tip.x, tip.y - h * 0.5), Vec2::new(w, h));
+            frame(p, hex_tag(r), INK, st(if selected { 1.6 } else { 1.0 }, col));
+            condensed(p, r.center(), Align2::CENTER_CENTER, &title, size, 0.8, 1, col);
+            p.text(
+                Pos2::new(r.min.x + h * 0.5, r.max.y + 1.0),
+                Align2::LEFT_TOP,
+                sub,
+                FontId::monospace(9.0 * s),
+                with_alpha(col, 0.9),
+            );
+            if selected {
+                // Lock-on brackets around the tag.
+                let b = r.expand(3.0 * s);
+                let k = 5.0 * s;
+                for (c, dx, dy) in [
+                    (b.left_top(), 1.0, 1.0),
+                    (b.right_top(), -1.0, 1.0),
+                    (b.left_bottom(), 1.0, -1.0),
+                    (b.right_bottom(), -1.0, -1.0),
+                ] {
+                    p.line_segment([c, c + Vec2::new(k * dx, 0.0)], st(1.0, col));
+                    p.line_segment([c, c + Vec2::new(0.0, k * dy)], st(1.0, col));
+                }
+            }
+        }
+    }
+
+    fn magi_panel(&self, p: &Painter, view: Rect, votes: &[Vote; 3], mission: &Mission, s: f32) {
+        let bw = 74.0 * s;
+        let bh = 40.0 * s;
+        let gap = 4.0 * s;
+        let origin = view.min + Vec2::new(10.0, 10.0) * s;
+        let outer = Rect::from_min_size(origin, Vec2::new(bw * 2.0 + gap * 3.0 + 26.0 * s, bh * 2.0 + 62.0 * s));
+        frame(p, octagon(outer, 10.0 * s), INK, st(1.2, AMBER_DIM));
+        condensed(p, outer.min + Vec2::new(10.0 * s, 4.0 * s), Align2::LEFT_TOP, "MAGI  SYSTEM", 13.0 * s, 0.78, 1, AMBER);
+        p.text(
+            Pos2::new(outer.max.x - 10.0 * s, outer.min.y + 6.0 * s),
+            Align2::RIGHT_TOP,
+            format!("CODE {:03}", 100 + mission.turn * 7 % 900),
+            FontId::monospace(8.5 * s),
+            AMBER_DIM,
+        );
+        let cx = outer.center().x;
+        let top = outer.min.y + 22.0 * s;
+        // MELCHIOR-1 lower right, BALTHASAR-2 top centre, CASPER-3 lower left.
+        let rects = [
+            Rect::from_min_size(Pos2::new(cx + gap * 0.5, top + bh * 0.62), Vec2::new(bw, bh)),
+            Rect::from_min_size(Pos2::new(cx - bw * 0.5, top), Vec2::new(bw, bh * 0.58)),
+            Rect::from_min_size(Pos2::new(cx - gap * 0.5 - bw, top + bh * 0.62), Vec2::new(bw, bh)),
+        ];
+        for (v, r) in votes.iter().zip(rects) {
+            let (fill, ink) = match v.ok {
+                Some(true) => (with_alpha(GREEN, 0.85), Color32::from_rgb(4, 20, 8)),
+                Some(false) => (with_alpha(RED, 0.88), Color32::from_rgb(28, 3, 2)),
+                None => (Color32::from_rgba_premultiplied(40, 22, 4, 220), AMBER),
+            };
+            let pulse = if v.ok == Some(false) && (self.clock * 2.5).fract() < 0.25 { 0.6 } else { 1.0 };
+            frame(p, octagon(r, 6.0 * s), with_alpha(fill, pulse), st(1.4, AMBER));
+            let label = format!("{}-{}", v.name, v.num);
+            condensed(p, r.center_top() + Vec2::new(0.0, 2.0 * s), Align2::CENTER_TOP, &label, 10.0 * s, 0.72, 0, ink);
+            let verdict = match v.ok {
+                Some(true) => "APPROVE",
+                Some(false) => "DENY",
+                None => "STANDBY",
+            };
+            if r.height() > bh * 0.8 {
+                condensed(p, r.center() + Vec2::new(0.0, 2.0 * s), Align2::CENTER_CENTER, verdict, 15.0 * s, 0.72, 2, ink);
+                p.text(r.center_bottom() - Vec2::new(0.0, 2.0 * s), Align2::CENTER_BOTTOM, &v.line, FontId::monospace(8.0 * s), ink);
+            } else {
+                condensed(p, r.center_bottom() - Vec2::new(0.0, 1.0 * s), Align2::CENTER_BOTTOM, verdict, 12.0 * s, 0.72, 1, ink);
+            }
+        }
+        // BALTHASAR's box is short, so its readout sits under the row.
+        let yes = votes.iter().filter(|v| v.ok == Some(true)).count();
+        let voting = votes.iter().any(|v| v.ok.is_some());
+        let res_y = top + bh * 1.62 + 6.0 * s;
+        p.text(
+            Pos2::new(cx, res_y),
+            Align2::CENTER_TOP,
+            format!("BALTHASAR: {}", votes[1].line),
+            FontId::monospace(8.0 * s),
+            AMBER_DIM,
+        );
+        let (txt, col) = if !voting {
+            ("RESOLUTION  PENDING".to_string(), AMBER)
+        } else if yes >= 2 {
+            (format!("ATTACK APPROVED  {yes}/3"), GREEN)
+        } else {
+            (format!("ATTACK DENIED  {yes}/3"), RED)
+        };
+        condensed(p, Pos2::new(cx, res_y + 11.0 * s), Align2::CENTER_TOP, &txt, 14.0 * s, 0.76, 1, col);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sync_gauge(&self, p: &Painter, view: Rect, unit: &str, pilot: &str, sync: f32, stress: f32, s: f32) {
+        let r = Rect::from_min_size(
+            Pos2::new(view.min.x + 10.0 * s, view.max.y - 92.0 * s),
+            Vec2::new(196.0 * s, 82.0 * s),
+        );
+        frame(p, octagon(r, 9.0 * s), INK, st(1.2, AMBER_DIM));
+        condensed(p, r.min + Vec2::new(10.0 * s, 4.0 * s), Align2::LEFT_TOP, "SYNCHRO RATIO", 11.0 * s, 0.78, 1, AMBER);
+        p.text(
+            Pos2::new(r.max.x - 10.0 * s, r.min.y + 6.0 * s),
+            Align2::RIGHT_TOP,
+            format!("EVA {}  /  {}", unit.to_uppercase(), pilot.to_uppercase()),
+            FontId::monospace(8.0 * s),
+            AMBER_DIM,
+        );
+        let col = if sync >= 0.85 {
+            CYAN
+        } else if sync <= 0.45 {
+            RED
+        } else {
+            AMBER
+        };
+        let flick = 0.05 * (self.clock * 13.0).sin() * (0.3 + stress);
+        condensed(
+            p,
+            Pos2::new(r.min.x + 10.0 * s, r.min.y + 20.0 * s),
+            Align2::LEFT_TOP,
+            &format!("{:5.1}%", (sync * 100.0 + flick * 10.0).clamp(0.0, 100.0)),
+            30.0 * s,
+            0.72,
+            2,
+            col,
+        );
+        // Live trace: calmer when the pilot is steady.
+        let tr = Rect::from_min_max(
+            Pos2::new(r.min.x + 98.0 * s, r.min.y + 22.0 * s),
+            Pos2::new(r.max.x - 10.0 * s, r.min.y + 50.0 * s),
+        );
+        p.rect_stroke(tr, 0.0, st(0.8, AMBER_DIM), egui::StrokeKind::Inside);
+        let n = 40;
+        let pts: Vec<Pos2> = (0..=n)
+            .map(|i| {
+                let t = i as f32 / n as f32;
+                let ph = self.clock * 4.0 + t * 14.0;
+                let a = (ph.sin() * 0.6 + (ph * 2.7).sin() * 0.25 * (0.4 + 2.0 * stress)) * (1.1 - sync);
+                Pos2::new(tr.min.x + t * tr.width(), tr.center().y - a * tr.height() * 0.6)
+            })
+            .collect();
+        p.add(egui::Shape::line(pts, st(1.2, col)));
+        // Segmented bar with ticks at the low / high sync bands.
+        let bar = Rect::from_min_max(
+            Pos2::new(r.min.x + 10.0 * s, r.max.y - 24.0 * s),
+            Pos2::new(r.max.x - 10.0 * s, r.max.y - 14.0 * s),
+        );
+        let segs = 25;
+        let sw = bar.width() / segs as f32;
+        for i in 0..segs {
+            let on = (i as f32 + 0.5) / segs as f32 <= sync;
+            let sr = Rect::from_min_size(
+                Pos2::new(bar.min.x + i as f32 * sw, bar.min.y),
+                Vec2::new(sw - 1.5 * s, bar.height()),
+            );
+            p.rect_filled(sr, 0.0, if on { col } else { Color32::from_rgb(40, 20, 6) });
+        }
+        for (f, l) in [(0.0, "0"), (0.45, "45"), (0.85, "85"), (1.0, "100")] {
+            let x = bar.min.x + f * bar.width();
+            p.line_segment([Pos2::new(x, bar.max.y + 1.0), Pos2::new(x, bar.max.y + 4.0 * s)], st(1.0, AMBER_DIM));
+            p.text(Pos2::new(x, bar.max.y + 3.0 * s), Align2::CENTER_TOP, l, FontId::monospace(7.0 * s), AMBER_DIM);
+        }
+    }
+
+    fn emergency_strip(&self, p: &Painter, view: Rect, s: f32) {
+        if (self.clock * 1.6).fract() > 0.7 {
+            return;
+        }
+        let c = Pos2::new(view.center().x + 60.0 * s, view.min.y + 22.0 * s);
+        let r = Rect::from_center_size(c, Vec2::new(120.0 * s, 20.0 * s));
+        frame(p, octagon(r, 5.0 * s), with_alpha(RED, 0.9), st(1.0, AMBER));
+        condensed(p, r.center(), Align2::CENTER_CENTER, "EMERGENCY", 15.0 * s, 0.72, 2, Color32::from_rgb(20, 2, 0));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn banner(&self, p: &Painter, view: Rect, b: Banner, left: f32, age: f32, angels: usize, s: f32) {
+        // Blink hard while it lands, then hold and fade.
+        if age < 1.2 && (age * 6.0).fract() > 0.62 {
+            return;
+        }
+        let a = (left / 0.5).min(1.0);
+        let (title, sub, col) = match b {
+            Banner::PatternBlue => (
+                "PATTERN BLUE",
+                format!(
+                    "ANGEL CONFIRMED  -  {angels} TARGET{}  -  CODE 601",
+                    if angels == 1 { "" } else { "S" }
+                ),
+                ORANGE,
+            ),
+            Banner::Off => return,
+            Banner::Emergency => ("EMERGENCY", "CITY DEFENCE CRITICAL  -  ALL UNITS STAND BY".to_string(), RED),
+        };
+        let h = 84.0 * s;
+        let band = Rect::from_center_size(
+            Pos2::new(view.center().x, view.min.y + view.height() * 0.36),
+            Vec2::new(view.width(), h),
+        );
+        p.rect_filled(band, 0.0, with_alpha(Color32::from_rgba_premultiplied(6, 2, 0, 225), a));
+        let stripe = 7.0 * s;
+        hazard(p, Rect::from_min_size(band.min, Vec2::new(band.width(), stripe)), with_alpha(col, a));
+        hazard(
+            p,
+            Rect::from_min_size(Pos2::new(band.min.x, band.max.y - stripe), Vec2::new(band.width(), stripe)),
+            with_alpha(col, a),
+        );
+        let tr = condensed(p, band.center() - Vec2::new(0.0, 8.0 * s), Align2::CENTER_CENTER, title, 50.0 * s, 0.66, 3, with_alpha(col, a));
+        p.rect_stroke(
+            tr.expand2(Vec2::new(10.0 * s, 0.0)),
+            0.0,
+            st(1.5, with_alpha(col, a)),
+            egui::StrokeKind::Outside,
+        );
+        p.text(
+            Pos2::new(band.center().x, tr.max.y + 4.0 * s),
+            Align2::CENTER_TOP,
+            sub,
+            FontId::monospace(10.0 * s),
+            with_alpha(AMBER, a),
+        );
+    }
+}
+
+fn tag_text(mission: &Mission, m: &Mech) -> (String, String) {
+    let (hp, max) = m.total_hp();
+    let pct = (100.0 * hp / max.max(1.0)).round();
+    match m.alien {
+        Some(kind) => (
+            format!("ANGEL  {}", kind.label().to_uppercase()),
+            format!("PATTERN BLUE  {pct:.0}%{}", if m.at_field > 0 { "  AT" } else { "" }),
+        ),
+        None => {
+            let sync = m.pilot_id.and_then(|id| mission.pilot(id)).map_or(0, |p| p.sync_percent());
+            (format!("EVA  {}", m.name.to_uppercase()), format!("SYNC {sync}%  HP {pct:.0}%"))
+        }
+    }
+}
+
+/// MAGI verdict on "selected unit attacks selected target at limb".
+/// MELCHIOR weighs reach, BALTHASAR the pilot, CASPER the expected effect.
+/// Read-only: mirrors the combat numbers, never changes them.
+fn votes(mission: &Mission, player: u32, enemy: u32, limb: LimbKind) -> [Vote; 3] {
+    let mut v = [
+        Vote { name: "MELCHIOR", num: 1, ok: None, line: "--".into() },
+        Vote { name: "BALTHASAR", num: 2, ok: None, line: "--".into() },
+        Vote { name: "CASPER", num: 3, ok: None, line: "--".into() },
+    ];
+    let (Some(a), Some(t)) = (mission.mech(player), mission.mech(enemy)) else {
+        return v;
+    };
+    if mission.phase != TurnPhase::Player || a.destroyed || t.destroyed || a.team != Team::Player {
+        let why = if mission.phase != TurnPhase::Player { "ENEMY PHASE" } else { "NO TARGET" };
+        for x in &mut v {
+            x.line = why.into();
+        }
+        return v;
+    }
+    let dist = Grid::manhattan(a.position, t.position);
+    let range = a.attack_range();
+    v[0].ok = Some(dist <= range && a.can_act());
+    v[0].line = if a.can_act() { format!("RANGE {dist}/{range}") } else { "ACTED".into() };
+    let pilot = a.pilot_id.and_then(|id| mission.pilot(id));
+    let (refuse, stress, mult) = pilot.map_or((0.0, 0.0, 1.0), |p| (p.refuse_chance(), p.stress, p.sync_damage_mult()));
+    v[1].ok = Some(refuse < 0.15 && stress < 0.75);
+    v[1].line = if refuse > 0.0 {
+        format!("REFUSE RISK {:.0}%", refuse * 100.0)
+    } else {
+        format!("STRESS {:.0}%", stress * 100.0)
+    };
+    let toward = (t.position - a.position).signum();
+    let mut dmg = (25.0 * a.firepower()).max(5.0) * mult;
+    if a.facing.delta() == toward {
+        dmg *= 1.15;
+    }
+    if t.at_field > 0 {
+        v[2].ok = Some(false);
+        v[2].line = format!("AT FIELD {}/{}", t.at_field, t.at_field_max());
+    } else {
+        v[2].ok = Some(true);
+        v[2].line = format!("{dmg:.0} > {limb}");
+    }
+    v
+}
