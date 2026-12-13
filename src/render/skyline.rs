@@ -12,7 +12,7 @@ use glam::{Quat, Vec3};
 use log::info;
 
 use crate::procgen::skyline::{self as pg, LayerSet, PopupSpec};
-use crate::procgen::{Mesh, Surf};
+use crate::procgen::Mesh;
 
 /// Vertex marker for ink-hull geometry (real bitangent signs are +-1); the
 /// shadow pass reads it per vertex.
@@ -162,6 +162,7 @@ impl Skyline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::procgen::Surf;
 
     #[test]
     fn grid_scale_matches_render_cell() {

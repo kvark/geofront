@@ -84,9 +84,6 @@ impl Rng {
     pub fn chance(&mut self, p: f32) -> bool {
         self.f() < p
     }
-    pub fn pick<T: Copy>(&mut self, items: &[T]) -> T {
-        items[(self.next_u32() as usize) % items.len()]
-    }
 }
 
 impl Mesh {
