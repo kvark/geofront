@@ -373,6 +373,53 @@ impl Mesh {
         }
     }
 
+    /// Per-axis stretch about the origin; normals follow the inverse scale.
+    pub fn stretch(&mut self, s: Vec3) {
+        for v in &mut self.verts {
+            v.pos *= s;
+            v.normal = (v.normal / s).normalize_or_zero();
+        }
+    }
+
+    /// Round tapered tube from a to b (cone frustum with end caps).
+    pub fn tube(&mut self, a: Vec3, b: Vec3, ra: f32, rb: f32, sides: usize, surf: Surf, seed: f32) {
+        let axis = (b - a).normalize_or_zero();
+        if axis == Vec3::ZERO {
+            return;
+        }
+        let helper = if axis.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+        let u = axis.cross(helper).normalize();
+        let w = axis.cross(u);
+        let base = self.verts.len() as u32;
+        let slope = (ra - rb) / (b - a).length();
+        for (end, (p, r)) in [(a, ra), (b, rb)].into_iter().enumerate() {
+            let _ = end;
+            for k in 0..sides {
+                let th = k as f32 / sides as f32 * std::f32::consts::TAU;
+                let radial = u * th.cos() + w * th.sin();
+                self.verts.push(Vert { pos: p + radial * r, normal: (radial + axis * slope).normalize(), surf, seed });
+            }
+        }
+        let s = sides as u32;
+        for k in 0..s {
+            let (a0, a1) = (base + k, base + (k + 1) % s);
+            let (b0, b1) = (base + s + k, base + s + (k + 1) % s);
+            self.indices.extend_from_slice(&[a0, b0, a1, a1, b0, b1]);
+        }
+        for (p, r, n) in [(a, ra, -axis), (b, rb, axis)] {
+            let c = self.verts.len() as u32;
+            self.verts.push(Vert { pos: p, normal: n, surf, seed });
+            for k in 0..sides {
+                let th = k as f32 / sides as f32 * std::f32::consts::TAU;
+                self.verts.push(Vert { pos: p + (u * th.cos() + w * th.sin()) * r, normal: n, surf, seed });
+            }
+            for k in 0..s {
+                let (i0, i1) = (c + 1 + k, c + 1 + (k + 1) % s);
+                if n == axis { self.indices.extend_from_slice(&[c, i0, i1]); } else { self.indices.extend_from_slice(&[c, i1, i0]); }
+            }
+        }
+    }
+
     /// Uniform scale about the origin (normals are unchanged).
     pub fn scale(&mut self, k: f32) {
         for v in &mut self.verts {

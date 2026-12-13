@@ -127,6 +127,9 @@ pub struct UnitRig {
     handles: Vec<blade_engine::ObjectHandle>,
     shape: std::rc::Rc<Cached>,
     world: Vec<Mat4>,
+    /// Per-part scratch (extra recoil turn, hidden flag), kept between frames.
+    extra: Vec<Quat>,
+    hidden: Vec<bool>,
     /// Limbs at 0 HP (hidden past the stub), by limb_index.
     lost: [bool; 5],
     /// Struck-limb recoil envelope 0..1, by limb_index.
@@ -141,7 +144,7 @@ impl UnitRig {
             .iter()
             .map(|&model| engine.add_object_with_model(name, model, transform(Mat4::from_translation(pos)), blade_engine::DynamicInput::SetPosition))
             .collect();
-        let mut rig = Self { kind, handles, shape, world: Vec::new(), lost: [false; 5], kick: [0.0; 5] };
+        let mut rig = Self { kind, handles, shape, world: Vec::new(), extra: Vec::new(), hidden: Vec::new(), lost: [false; 5], kick: [0.0; 5] };
         rig.update(engine, pos, yaw, &Anim::default());
         rig
     }
@@ -151,8 +154,12 @@ impl UnitRig {
         let pose = pu::pose(self.kind, anim);
         let root = Mat4::from_translation(pos) * Mat4::from_quat(Quat::from_rotation_y(yaw));
         let n = self.handles.len();
-        let mut extra = vec![Quat::IDENTITY; n];
-        let mut hidden = vec![false; n];
+        let (mut extra, mut hidden, mut world) = (std::mem::take(&mut self.extra), std::mem::take(&mut self.hidden), std::mem::take(&mut self.world));
+        extra.clear();
+        extra.resize(n, Quat::IDENTITY);
+        hidden.clear();
+        hidden.resize(n, false);
+        world.clear();
         for l in 0..5 {
             if self.kick[l] > 0.0 {
                 let (p, q) = kick_part(self.kind, l);
@@ -166,7 +173,6 @@ impl UnitRig {
                 }
             }
         }
-        let mut world: Vec<Mat4> = Vec::with_capacity(n);
         for i in 0..n {
             if let Some(p) = self.shape.parents[i] {
                 hidden[i] |= hidden[p];
@@ -181,6 +187,8 @@ impl UnitRig {
             engine.teleport_object(self.handles[i], transform(shown));
         }
         self.world = world;
+        self.extra = extra;
+        self.hidden = hidden;
     }
 
     pub fn set_damage(&mut self, lost: [bool; 5], kick: [f32; 5]) {

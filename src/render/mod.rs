@@ -617,10 +617,9 @@ impl Arena {
         }
 
         if self.kind == ViewMode::Battle {
-            for (p, c, i, r) in self.fx.lights() {
-                push(&mut lights, p, c, i, r);
-            }
-            // Impact pulse first so it wins a slot under the 8-light cap.
+            // Impact pulse first so it wins a slot under the 8-light cap;
+            // the cross blast comes right after it.
+
             for flash in &self.impact_flashes {
                 let k = impact_envelope(flash.t, flash.duration);
                 let p = flash.pos + flash.dir * 0.2;
@@ -632,6 +631,9 @@ impl Arena {
                     (pal.light, pal.light_i * k, pal.light_r)
                 };
                 push(&mut lights, [p.x, 0.55, p.z], color, intensity, range);
+            }
+            for (p, c, i, r) in self.fx.lights() {
+                push(&mut lights, p, c, i, r);
             }
             // Idle AT Field aura while charges remain (player + Mass).
             for mech in &mission.mechs {
