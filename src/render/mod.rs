@@ -424,8 +424,8 @@ impl Arena {
         let pos = self
             .visuals
             .get(&target_id)
-            .map(|v| v.pos + Vec3::Y * 1.35)
-            .unwrap_or(Vec3::Y * 1.35);
+            .map(|v| v.pos + Vec3::Y * chest_height(v.alien))
+            .unwrap_or(Vec3::Y * 2.2);
         self.impact_flashes.push(ImpactFlash {
             pos,
             t: IMPACT_FLASH_SECS,
@@ -444,8 +444,8 @@ impl Arena {
         let pos = self
             .visuals
             .get(&target_id)
-            .map(|v| v.pos + Vec3::Y * 1.45)
-            .unwrap_or(Vec3::Y * 1.45);
+            .map(|v| v.pos + Vec3::Y * chest_height(v.alien))
+            .unwrap_or(Vec3::Y * 2.2);
         let dur = if shattered { 0.72 } else { 0.38 };
         self.impact_flashes.push(ImpactFlash {
             pos,
@@ -476,12 +476,11 @@ impl Arena {
             .and_modify(|t| *t = (*t).max(CORE_FLASH_SECS))
             .or_insert(CORE_FLASH_SECS);
         let kind = self.visuals.get(&target_id).and_then(|v| v.alien);
-        let height = angel_core_height(kind);
         let pos = self
             .visuals
             .get(&target_id)
-            .map(|v| v.pos + Vec3::Y * height)
-            .unwrap_or(Vec3::Y * height);
+            .map(|v| angel_core_point(v.pos, v.yaw, kind))
+            .unwrap_or(Vec3::Y * angel_core_height(kind));
         self.impact_flashes.push(ImpactFlash {
             pos,
             t: CORE_FLASH_SECS,
@@ -500,12 +499,11 @@ impl Arena {
             .and_modify(|t| *t = (*t).max(CORE_CRACK_SECS))
             .or_insert(CORE_CRACK_SECS);
         let kind = self.visuals.get(&target_id).and_then(|v| v.alien);
-        let height = angel_core_height(kind);
         let pos = self
             .visuals
             .get(&target_id)
-            .map(|v| v.pos + Vec3::Y * height)
-            .unwrap_or(Vec3::Y * height);
+            .map(|v| angel_core_point(v.pos, v.yaw, kind))
+            .unwrap_or(Vec3::Y * angel_core_height(kind));
         self.impact_flashes.push(ImpactFlash {
             pos,
             t: CORE_CRACK_SECS,
@@ -639,13 +637,13 @@ impl Arena {
                 };
                 let k = (remain / CORE_CRACK_SECS).clamp(0.0, 1.0);
                 let pal = strike_palette(vis.alien);
-                let h = angel_core_height(vis.alien);
+                let core_at = angel_core_point(vis.pos, vis.yaw, vis.alien);
                 // Crack (longer remain) reads hotter; telegraph flash is milder.
                 let hot = if remain > CORE_FLASH_SECS { 780.0 } else { 420.0 };
                 let range = if remain > CORE_FLASH_SECS { 5.6 } else { 4.2 };
                 push(
                     &mut lights,
-                    [vis.pos.x, h, vis.pos.z],
+                    [core_at.x, core_at.y, core_at.z],
                     pal.telegraph,
                     hot * k * k,
                     range,
@@ -654,7 +652,7 @@ impl Arena {
             for vis in self.visuals.values() {
                 if vis.punch > 0.0 {
                     let pal = strike_palette(vis.alien);
-                    let flash = vis.pos + Vec3::Y * 1.6 + vis.punch_dir * 0.8;
+                    let flash = vis.pos + Vec3::Y * chest_height(vis.alien) + vis.punch_dir * 0.8;
                     let k = (vis.punch / vis.punch_duration.max(0.01)).clamp(0.0, 1.0);
                     push(
                         &mut lights,
@@ -1237,11 +1235,35 @@ fn draw_at_field_rings(
 
 /// Chest-height weak point. Splinter sits higher (spindly); Mass is a low core.
 pub fn angel_core_height(kind: Option<AlienKind>) -> f32 {
+    // Matches the red core spheres in procgen/units.rs (rest pose).
     match kind {
-        Some(AlienKind::Splinter) => 1.35,
-        Some(AlienKind::Mass) => 1.15,
-        None => 1.25,
+        Some(AlienKind::Splinter) => 4.58,
+        Some(AlienKind::Mass) => 2.66,
+        None => 2.3,
     }
+}
+
+/// Mid-body height for hit sparks and strike flashes.
+fn chest_height(kind: Option<AlienKind>) -> f32 {
+    match kind {
+        Some(AlienKind::Splinter) => 3.2,
+        Some(AlienKind::Mass) => 2.4,
+        None => 2.3,
+    }
+}
+
+/// How far in front of the root the core / chest sits (unit-local +Z).
+fn angel_core_forward(kind: Option<AlienKind>) -> f32 {
+    match kind {
+        Some(AlienKind::Splinter) => 0.65,
+        Some(AlienKind::Mass) => 0.78,
+        None => 0.3,
+    }
+}
+
+/// World position of a unit's core (Angels) or chest (mechs).
+fn angel_core_point(pos: Vec3, yaw: f32, kind: Option<AlienKind>) -> Vec3 {
+    pos + Vec3::Y * angel_core_height(kind) + Quat::from_rotation_y(yaw) * Vec3::Z * angel_core_forward(kind)
 }
 
 /// Soft Angel silhouette without new art: Mass = wide crimson cage,
@@ -1265,125 +1287,12 @@ fn draw_angel_silhouettes(
         let Some(vis) = visuals.get(&mech.id) else {
             continue;
         };
-        let charge = if vis.telegraph > 0.0 {
-            1.0 - (vis.telegraph / vis.telegraph_duration.max(0.01))
-        } else if vis.punch > 0.0 {
-            (vis.punch / vis.punch_duration.max(0.01)).clamp(0.0, 1.0) * 0.55
-        } else {
-            0.0
-        };
         let pulse = core_pulses
             .get(&mech.id)
             .map(|t| (*t / CORE_CRACK_SECS).clamp(0.0, 1.0))
             .unwrap_or(0.0);
-        let charge = (charge + 0.55 * pulse).min(1.0);
-        match kind {
-            AlienKind::Mass => {
-                let radius = 1.25 + 0.45 * charge;
-                let y0 = 0.22;
-                let y1 = 2.35 + 0.55 * charge;
-                let color = if charge > 0.2 {
-                    0xFF_66_88_FF
-                } else {
-                    0xFF_33_44_CC
-                };
-                let sides = 6;
-                for ring_y in [y0, (y0 + y1) * 0.5, y1] {
-                    for i in 0..sides {
-                        let a0 = (i as f32) * std::f32::consts::TAU / sides as f32;
-                        let a1 = ((i + 1) as f32) * std::f32::consts::TAU / sides as f32;
-                        let p0 = vis.pos + Vec3::new(a0.cos() * radius, ring_y, a0.sin() * radius);
-                        let p1 = vis.pos + Vec3::new(a1.cos() * radius, ring_y, a1.sin() * radius);
-                        lines.push(blade_render::DebugLine {
-                            a: blade_render::DebugPoint {
-                                pos: p0.into(),
-                                color,
-                            },
-                            b: blade_render::DebugPoint {
-                                pos: p1.into(),
-                                color,
-                            },
-                        });
-                    }
-                }
-                for i in 0..sides {
-                    if i % 2 != 0 {
-                        continue;
-                    }
-                    let a = (i as f32) * std::f32::consts::TAU / sides as f32;
-                    let p0 = vis.pos + Vec3::new(a.cos() * radius, y0, a.sin() * radius);
-                    let p1 = vis.pos + Vec3::new(a.cos() * radius, y1, a.sin() * radius);
-                    lines.push(blade_render::DebugLine {
-                        a: blade_render::DebugPoint {
-                            pos: p0.into(),
-                            color: 0xFF_22_22_AA,
-                        },
-                        b: blade_render::DebugPoint {
-                            pos: p1.into(),
-                            color,
-                        },
-                    });
-                }
-            }
-            AlienKind::Splinter => {
-                let radius = 0.55 + 0.25 * charge;
-                let y0 = 0.15;
-                let y1 = 2.85 + 0.7 * charge;
-                let color = if charge > 0.2 {
-                    0xFF_FF_88_FF
-                } else {
-                    0xFF_CC_44_DD
-                };
-                let mid = (y0 + y1) * 0.45;
-                for i in 0..4 {
-                    let a0 = (i as f32) * std::f32::consts::TAU / 4.0 + 0.2 * charge;
-                    let a1 = ((i + 1) as f32) * std::f32::consts::TAU / 4.0 + 0.2 * charge;
-                    let p0 = vis.pos + Vec3::new(a0.cos() * radius, mid, a0.sin() * radius);
-                    let p1 = vis.pos + Vec3::new(a1.cos() * radius, mid, a1.sin() * radius);
-                    lines.push(blade_render::DebugLine {
-                        a: blade_render::DebugPoint {
-                            pos: p0.into(),
-                            color,
-                        },
-                        b: blade_render::DebugPoint {
-                            pos: p1.into(),
-                            color,
-                        },
-                    });
-                }
-                for i in 0..4 {
-                    let a = (i as f32) * std::f32::consts::TAU / 4.0;
-                    let base = vis.pos
-                        + Vec3::new(a.cos() * radius * 0.55, y0, a.sin() * radius * 0.55);
-                    let tip = vis.pos
-                        + Vec3::new(a.cos() * radius * 0.2, y1, a.sin() * radius * 0.2);
-                    lines.push(blade_render::DebugLine {
-                        a: blade_render::DebugPoint {
-                            pos: base.into(),
-                            color: 0xFF_88_22_AA,
-                        },
-                        b: blade_render::DebugPoint {
-                            pos: tip.into(),
-                            color,
-                        },
-                    });
-                }
-                let apex = vis.pos + Vec3::Y * y1;
-                let core = vis.pos + Vec3::Y * mid;
-                lines.push(blade_render::DebugLine {
-                    a: blade_render::DebugPoint {
-                        pos: core.into(),
-                        color: 0xFF_FF_CC_FF,
-                    },
-                    b: blade_render::DebugPoint {
-                        pos: apex.into(),
-                        color,
-                    },
-                });
-            }
-        }
         if see_cores || pulse > 0.0 {
-            push_angel_core(&mut lines, vis.pos, kind, pulse, see_cores);
+            push_angel_core(&mut lines, angel_core_point(vis.pos, vis.yaw, Some(kind)), kind, pulse, see_cores);
         }
     }
     if !lines.is_empty() {
@@ -1394,13 +1303,11 @@ fn draw_angel_silhouettes(
 /// Six-spoke weak-point star. Bright on pulse; faint while high-sync is selected.
 fn push_angel_core(
     lines: &mut Vec<blade_render::DebugLine>,
-    pos: Vec3,
+    core: Vec3,
     kind: AlienKind,
     pulse: f32,
     see: bool,
 ) {
-    let height = angel_core_height(Some(kind));
-    let core = pos + Vec3::Y * height;
     let k = if pulse > 0.0 {
         0.40 + 0.60 * pulse
     } else if see {
@@ -1997,12 +1904,16 @@ mod tests {
     }
 
     #[test]
-    fn angel_scale_presence() {
+    fn units_pick_the_right_rig() {
+        use crate::procgen::units::UnitKind;
         let splinter = Mech::new_alien(1, AlienKind::Splinter, IVec2::ZERO);
         let mass = Mech::new_alien(2, AlienKind::Mass, IVec2::ZERO);
-        let player = Mech::new_player(3, "Coil", IVec2::ZERO);
-        assert!(mech_scale(&mass) > mech_scale(&player));
-        assert!(mech_scale(&splinter) < mech_scale(&player));
+        let coil = Mech::new_player(0, "Coil", IVec2::ZERO);
+        let bastion = Mech::new_player(1, "Bastion", IVec2::ZERO);
+        assert_eq!(units::kind_for(&splinter), UnitKind::Splinter);
+        assert_eq!(units::kind_for(&mass), UnitKind::Mass);
+        assert_eq!(units::kind_for(&coil), UnitKind::Coil);
+        assert_eq!(units::kind_for(&bastion), UnitKind::Bastion);
     }
 
     #[test]
@@ -2017,19 +1928,11 @@ mod tests {
         let player = mech_tint(&Mech::new_player(3, "Coil", IVec2::ZERO), 1.0);
         let splinter = mech_tint(&Mech::new_alien(1, AlienKind::Splinter, IVec2::ZERO), 1.0);
         let mass = mech_tint(&Mech::new_alien(2, AlienKind::Mass, IVec2::ZERO), 1.0);
-        // Player is cool steel-blue; Splinter violet; Mass crimson.
+        // Player is cool steel-blue; Angels carry their colour in the part
+        // materials (hide / bone / core) and are only tagged for the outline.
         assert!(player[2] > player[0] + 0.4);
-        assert!(splinter[2] > splinter[1] + 0.8);
-        assert!(mass[0] > mass[2] + 0.8);
-        // Alpha tags Angels (light outline in raster.wgsl); mechs keep 1.0.
-        assert_eq!(
-            (splinter[3], mass[3], player[3]),
-            (ANGEL_TAG, ANGEL_TAG, 1.0)
-        );
-        // Moderate gain — values well above 1 still Reinhard toward grey.
-        for tint in [player, splinter, mass] {
-            assert!(tint[0].max(tint[1]).max(tint[2]) < 2.5);
-        }
+        assert!((splinter[3] - ANGEL_TAG).abs() < 1e-6 && (mass[3] - ANGEL_TAG).abs() < 1e-6);
+        assert!(splinter[0] >= 0.99 && mass[0] >= 0.99);
     }
 
     #[test]

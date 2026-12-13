@@ -368,7 +368,7 @@ impl Mesh {
             for j in 0..s {
                 let (a, b) = (base + i * s + j, base + i * s + (j + 1) % s);
                 let (c2, d) = (base + (i + 1) * s + j, base + (i + 1) * s + (j + 1) % s);
-                self.indices.extend_from_slice(&[a, c2, b, b, c2, d]);
+                self.indices.extend_from_slice(&[a, b, c2, b, d, c2]);
             }
         }
     }
