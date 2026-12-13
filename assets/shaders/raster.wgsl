@@ -388,7 +388,11 @@ fn raster_fs(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
     }
     if (is_flat_emissive_draw()) {
         // Beacons, hazard lamps, city lights, ridge haze: flat self-lit colour.
-        let lamp = draw_params.emissive_factor.rgb;
+        var lamp = draw_params.emissive_factor.rgb;
+        // FX draws (tint alpha 0.2, render/fx.rs) fade and flicker via tint.
+        if (draw_params.base_color_factor.a < 0.3) {
+            lamp *= draw_params.base_color_factor.rgb;
+        }
         return vec4<f32>(encode_surface_color(lamp / (lamp + vec3<f32>(1.0)), frame_params.settings.y > 0.5), 1.0);
     }
     let mr_sample = textureSample(metallic_roughness_tex, samp, input.uv);

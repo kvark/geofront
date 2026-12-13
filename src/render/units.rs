@@ -10,13 +10,54 @@ use glam::{Mat4, Quat, Vec3};
 
 use super::skyline::{geometry, ModelHandle};
 use crate::procgen::units::{self as pu, Anim, UnitKind};
-use crate::units::{AlienKind, Mech, Team};
+use crate::units::{AlienKind, LimbKind, Mech, Team};
 
 struct Cached {
     parents: Vec<Option<usize>>,
     offsets: Vec<Vec3>,
     rests: Vec<Quat>,
     models: Vec<ModelHandle>,
+    /// (part, local centre, radius) of the Angel core sphere.
+    core: Option<(usize, Vec3, f32)>,
+}
+
+/// Limb order used by the damage visuals (matches LimbKind).
+pub fn limb_index(l: LimbKind) -> usize {
+    match l {
+        LimbKind::Torso => 0,
+        LimbKind::LeftArm => 1,
+        LimbKind::RightArm => 2,
+        LimbKind::LeftLeg => 3,
+        LimbKind::RightLeg => 4,
+    }
+}
+
+/// Part hidden when a limb is lost (the stub above it stays).
+fn lost_part(kind: UnitKind, limb: usize) -> Option<usize> {
+    match kind {
+        UnitKind::Splinter => [None, Some(pu::S_WHIP_L), Some(pu::S_WHIP_R), None, None][limb],
+        _ => [None, Some(pu::H_ARM_L + 1), Some(pu::H_ARM_R + 1), Some(pu::H_LEG_L + 1), Some(pu::H_LEG_R + 1)][limb],
+    }
+}
+
+/// Part that recoils when a limb is struck, and how far it swings.
+fn kick_part(kind: UnitKind, limb: usize) -> (usize, Quat) {
+    match kind {
+        UnitKind::Splinter => [
+            (pu::S_HEAD, Quat::from_rotation_x(-0.45)),
+            (pu::S_WHIP_L, Quat::from_rotation_z(0.8)),
+            (pu::S_WHIP_R, Quat::from_rotation_z(-0.8)),
+            (pu::S_LEG, Quat::from_rotation_z(-0.7)),
+            (pu::S_LEG + 1, Quat::from_rotation_z(0.7)),
+        ][limb],
+        _ => [
+            (pu::H_TORSO, Quat::from_rotation_x(-0.42)),
+            (pu::H_ARM_L, Quat::from_rotation_x(-0.9) * Quat::from_rotation_z(0.5)),
+            (pu::H_ARM_R, Quat::from_rotation_x(-0.9) * Quat::from_rotation_z(-0.5)),
+            (pu::H_LEG_L, Quat::from_rotation_x(0.55)),
+            (pu::H_LEG_R, Quat::from_rotation_x(0.55)),
+        ][limb],
+    }
 }
 
 thread_local! {
@@ -52,7 +93,17 @@ fn cached(engine: &mut blade_engine::Engine, kind: UnitKind) -> std::rc::Rc<Cach
                         engine.create_model(&format!("{}-{}", kind.name(), p.name), geoms)
                     })
                     .collect();
+                let core = rig.parts.iter().enumerate().find_map(|(i, p)| {
+                    let m = p.set.get(pu::UL::Core);
+                    if m.verts.is_empty() {
+                        return None;
+                    }
+                    let c = m.verts.iter().map(|v| v.pos).sum::<Vec3>() / m.verts.len() as f32;
+                    let r = m.verts.iter().map(|v| (v.pos - c).length()).fold(0.0, f32::max);
+                    Some((i, c, r))
+                });
                 std::rc::Rc::new(Cached {
+                    core,
                     parents: rig.parts.iter().map(|p| p.parent).collect(),
                     offsets: rig.parts.iter().map(|p| p.offset).collect(),
                     rests: rig.parts.iter().map(|p| p.rest).collect(),
@@ -75,6 +126,11 @@ pub struct UnitRig {
     kind: UnitKind,
     handles: Vec<blade_engine::ObjectHandle>,
     shape: std::rc::Rc<Cached>,
+    world: Vec<Mat4>,
+    /// Limbs at 0 HP (hidden past the stub), by limb_index.
+    lost: [bool; 5],
+    /// Struck-limb recoil envelope 0..1, by limb_index.
+    kick: [f32; 5],
 }
 
 impl UnitRig {
@@ -85,7 +141,7 @@ impl UnitRig {
             .iter()
             .map(|&model| engine.add_object_with_model(name, model, transform(Mat4::from_translation(pos)), blade_engine::DynamicInput::SetPosition))
             .collect();
-        let mut rig = Self { kind, handles, shape };
+        let mut rig = Self { kind, handles, shape, world: Vec::new(), lost: [false; 5], kick: [0.0; 5] };
         rig.update(engine, pos, yaw, &Anim::default());
         rig
     }
@@ -94,16 +150,54 @@ impl UnitRig {
     pub fn update(&mut self, engine: &mut blade_engine::Engine, pos: Vec3, yaw: f32, anim: &Anim) {
         let pose = pu::pose(self.kind, anim);
         let root = Mat4::from_translation(pos) * Mat4::from_quat(Quat::from_rotation_y(yaw));
-        let mut world: Vec<Mat4> = Vec::with_capacity(self.handles.len());
-        for i in 0..self.handles.len() {
-            let local = Mat4::from_translation(self.shape.offsets[i]) * Mat4::from_quat(self.shape.rests[i] * pose.rots[i]);
+        let n = self.handles.len();
+        let mut extra = vec![Quat::IDENTITY; n];
+        let mut hidden = vec![false; n];
+        for l in 0..5 {
+            if self.kick[l] > 0.0 {
+                let (p, q) = kick_part(self.kind, l);
+                if p < n {
+                    extra[p] = Quat::IDENTITY.slerp(q, self.kick[l]) * extra[p];
+                }
+            }
+            if self.lost[l] {
+                if let Some(p) = lost_part(self.kind, l).filter(|&p| p < n) {
+                    hidden[p] = true;
+                }
+            }
+        }
+        let mut world: Vec<Mat4> = Vec::with_capacity(n);
+        for i in 0..n {
+            if let Some(p) = self.shape.parents[i] {
+                hidden[i] |= hidden[p];
+            }
+            let local = Mat4::from_translation(self.shape.offsets[i]) * Mat4::from_quat(self.shape.rests[i] * pose.rots[i] * extra[i]);
             let m = match self.shape.parents[i] {
                 Some(p) => world[p] * local,
                 None => root * Mat4::from_translation(Vec3::Y * pose.dy) * Mat4::from_quat(Quat::from_rotation_x(pose.pitch)) * local,
             };
             world.push(m);
-            engine.teleport_object(self.handles[i], transform(m));
+            let shown = if hidden[i] { Mat4::from_translation(Vec3::new(0.0, -500.0, 0.0)) } else { m };
+            engine.teleport_object(self.handles[i], transform(shown));
         }
+        self.world = world;
+    }
+
+    pub fn set_damage(&mut self, lost: [bool; 5], kick: [f32; 5]) {
+        self.lost = lost;
+        self.kick = kick;
+    }
+
+    /// World centre and radius of the core sphere (Angels), last pose.
+    pub fn core(&self) -> Option<(Vec3, f32)> {
+        let (i, c, r) = self.shape.core?;
+        self.world.get(i).map(|m| (m.transform_point3(c), r * m.x_axis.truncate().length()))
+    }
+
+    /// Joint where a lost limb was attached (spark drip point).
+    pub fn stump(&self, limb: usize) -> Option<Vec3> {
+        let p = lost_part(self.kind, limb)?;
+        self.world.get(p).map(|m| m.w_axis.truncate())
     }
 
     pub fn tint(&self, engine: &mut blade_engine::Engine, tint: [f32; 4]) {

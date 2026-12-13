@@ -1,0 +1,730 @@
+//! Procedural impact FX through the existing raster pass: hit sparks and
+//! debris, struck-limb recoil, Angel core flares, AT Field hex ripples, the
+//! cross-shaped Angel blast, wreck fires and smoke, smoke from collateral
+//! damage, dim cores, lost limbs and blinking aircraft beacons.
+//!
+//! Every effect is a pooled Blade object (small procedural meshes, no
+//! textures). Pools grow on demand and shrink when idle, so a quiet frame
+//! costs almost nothing. Timing comes from the combat presentation timers:
+//! hits land when Arena's deferred strike lands, blasts when the wreck locks.
+
+use std::collections::{HashMap, HashSet};
+
+use glam::{Quat, Vec3};
+
+use super::skyline::{geometry, ModelHandle};
+use super::units::limb_index;
+use super::MechVisual;
+use crate::combat::Mission;
+use crate::procgen::skyline::MatSpec;
+use crate::procgen::{Mesh, Rng, Surf};
+
+/// Tint alpha that tells raster.wgsl to scale a flat-emissive draw by its
+/// tint (other draws use 1.0, Angels 0.5).
+pub const FX_TAG: f32 = 0.2;
+const HIDE: Vec3 = Vec3::new(0.0, -500.0, 0.0);
+
+const PUFF_R: [f32; 4] = [0.3, 0.52, 0.8, 1.12];
+const FLAME_R: [f32; 2] = [0.2, 0.36];
+const CHUNK_R: [f32; 2] = [0.13, 0.24];
+const HEX_R: [f32; 4] = [0.7, 1.15, 1.65, 2.2];
+const SHOCK_R: [f32; 4] = [1.4, 2.8, 4.3, 5.8];
+const FLARE_R: [f32; 3] = [0.42, 0.66, 0.95];
+const DIM_R: [f32; 4] = [0.3, 0.4, 0.52, 0.68];
+const PILLAR_H: f32 = 11.0;
+const BAR_Y: f32 = 6.8;
+const BAR_HALF: f32 = 2.5;
+/// Seconds the cross blast lives: rise, hold, launch.
+const BLAST_SECS: f32 = 2.6;
+/// Max smoke puffs alive (lavapipe budget).
+const MAX_PARTICLES: usize = 260;
+
+#[derive(Clone, Copy, Debug)]
+enum Shape {
+    Spark,
+    Chunk(usize),
+    Puff(usize),
+    Flame(usize),
+    Hex(usize),
+    Shock(usize),
+    Flare(usize),
+    DimCore(usize),
+    Cross,
+    Blink,
+}
+
+const POOLS: usize = 26;
+
+fn pool_of(s: Shape) -> usize {
+    match s {
+        Shape::Spark => 0,
+        Shape::Chunk(i) => 1 + i,
+        Shape::Puff(i) => 3 + i,
+        Shape::Flame(i) => 7 + i,
+        Shape::Hex(i) => 9 + i,
+        Shape::Shock(i) => 13 + i,
+        Shape::Flare(i) => 17 + i,
+        Shape::DimCore(i) => 20 + i,
+        Shape::Cross => 24,
+        Shape::Blink => 25,
+    }
+}
+
+fn glow(e: [f32; 3]) -> MatSpec {
+    MatSpec { color: [1.0; 4], metalness: 0.0, roughness: 1.0, emissive: e }
+}
+
+fn matte(c: [f32; 3], roughness: f32) -> MatSpec {
+    MatSpec { color: [c[0], c[1], c[2], 1.0], metalness: 0.0, roughness, emissive: [0.0; 3] }
+}
+
+/// Flat band polygon (ring) in the plane spanned by u, v; both faces.
+fn ring(m: &mut Mesh, sides: usize, r: f32, band: f32, u: Vec3, v: Vec3, phase: f32) {
+    let n = u.cross(v);
+    for k in 0..sides {
+        let a0 = phase + k as f32 / sides as f32 * std::f32::consts::TAU;
+        let a1 = phase + (k + 1) as f32 / sides as f32 * std::f32::consts::TAU;
+        let d0 = u * a0.cos() + v * a0.sin();
+        let d1 = u * a1.cos() + v * a1.sin();
+        let q = [d0 * r, d1 * r, d1 * (r - band), d0 * (r - band)];
+        m.quad(q, n * 0.2, Surf::Lamp, 0.5);
+        m.quad(q, -n * 0.2, Surf::Lamp, 0.5);
+    }
+}
+
+fn build_models(engine: &mut blade_engine::Engine) -> Vec<ModelHandle> {
+    let mut out = Vec::with_capacity(POOLS);
+    let mut add = |engine: &mut blade_engine::Engine, name: &str, spec: MatSpec, mesh: Mesh| {
+        let flat = spec.roughness > 0.95;
+        let mut g = geometry(name, spec, &mesh);
+        if flat {
+            // Self-lit FX cast no shadow (shadow pass culls flagged verts).
+            for v in g.vertices.iter_mut() {
+                v.bitangent_sign = 2.0;
+            }
+        }
+        out.push(engine.create_model(name, vec![g]));
+    };
+    let mut m = Mesh::default();
+    m.spike(Vec3::Y * -0.1, Vec3::Y * 0.32, Vec3::X * 0.045, Vec3::Z * 0.045, Surf::Lamp, 0.5);
+    add(engine, "fx-spark", glow([3.2, 1.7, 0.6]), m);
+    let mut rng = Rng::new(0xdeb1);
+    for (i, r) in CHUNK_R.iter().enumerate() {
+        let mut m = Mesh::default();
+        let pts: Vec<Vec3> = (0..8)
+            .map(|_| Vec3::new(rng.range(-1.0, 1.0), rng.range(-0.7, 0.7), rng.range(-1.0, 1.0)) * *r)
+            .collect();
+        m.convex(&pts, Surf::Plain, 0.3);
+        add(engine, &format!("fx-chunk-{i}"), matte([0.34, 0.31, 0.3], 0.85), m);
+    }
+    for (i, r) in PUFF_R.iter().enumerate() {
+        let mut m = Mesh::default();
+        m.sphere(Vec3::ZERO, *r, 4, 7, Surf::Plain, 0.5);
+        add(engine, &format!("fx-puff-{i}"), matte([0.3, 0.28, 0.29], 0.9), m);
+    }
+    for (i, r) in FLAME_R.iter().enumerate() {
+        let mut m = Mesh::default();
+        m.sphere(Vec3::ZERO, *r, 3, 5, Surf::Lamp, 0.5);
+        add(engine, &format!("fx-flame-{i}"), glow([3.0, 1.0, 0.2]), m);
+    }
+    for (i, r) in HEX_R.iter().enumerate() {
+        let mut m = Mesh::default();
+        ring(&mut m, 6, *r, 0.09 + 0.04 * i as f32, Vec3::X, Vec3::Y, std::f32::consts::FRAC_PI_6);
+        if i == 0 {
+            // Honeycomb heart: six small cells around the first ring.
+            for k in 0..6 {
+                let a = k as f32 / 6.0 * std::f32::consts::TAU;
+                let c = Vec3::new(a.cos(), a.sin(), 0.0) * (*r * 0.55);
+                let mut cell = Mesh::default();
+                ring(&mut cell, 6, *r * 0.3, 0.05, Vec3::X, Vec3::Y, std::f32::consts::FRAC_PI_6);
+                cell.translate(c);
+                m.append(&cell);
+            }
+        }
+        add(engine, &format!("fx-hex-{i}"), glow([2.6, 1.1, 0.25]), m);
+    }
+    for (i, r) in SHOCK_R.iter().enumerate() {
+        let mut m = Mesh::default();
+        ring(&mut m, 16, *r, 0.35, Vec3::X, Vec3::Z, 0.0);
+        add(engine, &format!("fx-shock-{i}"), glow([2.8, 1.3, 0.5]), m);
+    }
+    for (i, r) in FLARE_R.iter().enumerate() {
+        let mut m = Mesh::default();
+        m.sphere(Vec3::ZERO, *r, 5, 8, Surf::Lamp, 0.5);
+        add(engine, &format!("fx-flare-{i}"), glow([3.5, 0.6, 0.35]), m);
+    }
+    for (i, r) in DIM_R.iter().enumerate() {
+        let mut m = Mesh::default();
+        m.sphere(Vec3::ZERO, *r, 6, 10, Surf::Plain, 0.5);
+        add(engine, &format!("fx-dimcore-{i}"), matte([0.2, 0.03, 0.035], 0.55), m);
+    }
+    let mut m = Mesh::default();
+    m.cuboid(Vec3::new(-0.32, 0.0, -0.32), Vec3::new(0.32, PILLAR_H, 0.32), Surf::Lamp, 0.5);
+    m.cuboid(Vec3::new(-0.3, BAR_Y - 0.3, -BAR_HALF), Vec3::new(0.3, BAR_Y + 0.3, BAR_HALF), Surf::Lamp, 0.5);
+    add(engine, "fx-cross", glow([3.0, 1.15, 0.55]), m);
+    let mut m = Mesh::default();
+    m.sphere(Vec3::ZERO, 0.32, 3, 6, Surf::Lamp, 0.5);
+    add(engine, "fx-blink", glow([6.0, 0.3, 0.15]), m);
+    out
+}
+
+thread_local! {
+    static MODELS: std::cell::RefCell<Vec<ModelHandle>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct Pool {
+    model: ModelHandle,
+    handles: Vec<blade_engine::ObjectHandle>,
+    used: usize,
+    shown: usize,
+    idle: f32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Spark,
+    Chunk,
+    Puff,
+    Flame,
+}
+
+#[derive(Clone, Copy)]
+struct Particle {
+    kind: Kind,
+    pos: Vec3,
+    vel: Vec3,
+    rot: Quat,
+    spin: Vec3,
+    age: f32,
+    life: f32,
+    size: usize,
+    tint: [f32; 3],
+}
+
+struct Timed {
+    pos: Vec3,
+    rot: Quat,
+    age: f32,
+}
+
+struct UnitState {
+    /// Limb HP as of the last landed strike (what the screen shows).
+    hp: [f32; 5],
+    max: [f32; 5],
+    kick: [f32; 5],
+    blasted: bool,
+    smoke_acc: f32,
+    flame_acc: f32,
+    wreck_age: f32,
+}
+
+pub struct Fx {
+    pools: Vec<Pool>,
+    parts: Vec<Particle>,
+    ripples: Vec<Timed>,
+    blasts: Vec<Timed>,
+    flares: Vec<(u32, f32)>,
+    units: HashMap<u32, UnitState>,
+    burn_sites: Vec<(Vec3, f32)>,
+    city_seen: f32,
+    beacons: Vec<(Vec3, f32)>,
+    rng: Rng,
+    t: f32,
+}
+
+impl Fx {
+    pub fn spawn(engine: &mut blade_engine::Engine, beacons: Vec<Vec3>) -> Self {
+        let models = MODELS.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.is_empty() {
+                *c = build_models(engine);
+            }
+            c.clone()
+        });
+        let pools = models
+            .into_iter()
+            .map(|model| Pool { model, handles: Vec::new(), used: 0, shown: 0, idle: 0.0 })
+            .collect();
+        let beacons = beacons
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| (p, (i as f32 * 0.618).fract()))
+            .collect();
+        Self {
+            pools,
+            parts: Vec::new(),
+            ripples: Vec::new(),
+            blasts: Vec::new(),
+            flares: Vec::new(),
+            units: HashMap::new(),
+            burn_sites: Vec::new(),
+            city_seen: -1.0,
+            beacons,
+            rng: Rng::new(0x1eaf),
+            t: 0.0,
+        }
+    }
+
+    pub fn clear(&mut self, engine: &mut blade_engine::Engine) {
+        for p in &mut self.pools {
+            for h in p.handles.drain(..) {
+                engine.remove_object(h);
+            }
+        }
+        self.parts.clear();
+    }
+
+    fn emit(&mut self, p: Particle) {
+        if self.parts.len() < MAX_PARTICLES {
+            self.parts.push(p);
+        }
+    }
+
+    fn burst(&mut self, at: Vec3, away: Vec3, sparks: usize, chunks: usize, hot: [f32; 3]) {
+        for _ in 0..sparks {
+            let r = &mut self.rng;
+            let d = (away * r.range(0.4, 1.0) + Vec3::new(r.range(-1.0, 1.0), r.range(0.1, 1.2), r.range(-1.0, 1.0))).normalize_or_zero();
+            let p = Particle {
+                kind: Kind::Spark,
+                pos: at,
+                vel: d * r.range(4.0, 10.0),
+                rot: Quat::IDENTITY,
+                spin: Vec3::ZERO,
+                age: 0.0,
+                life: r.range(0.35, 0.7),
+                size: 0,
+                tint: hot,
+            };
+            self.emit(p);
+        }
+        for i in 0..chunks {
+            let r = &mut self.rng;
+            let d = (away * 0.6 + Vec3::new(r.range(-1.0, 1.0), r.range(0.6, 1.6), r.range(-1.0, 1.0))).normalize_or_zero();
+            let p = Particle {
+                kind: Kind::Chunk,
+                pos: at,
+                vel: d * r.range(3.0, 7.0),
+                rot: Quat::from_rotation_y(r.range(0.0, 6.0)),
+                spin: Vec3::new(r.range(-9.0, 9.0), r.range(-9.0, 9.0), r.range(-9.0, 9.0)),
+                age: 0.0,
+                life: r.range(1.6, 2.6),
+                size: i % 2,
+                tint: [1.0; 3],
+            };
+            self.emit(p);
+        }
+    }
+
+    fn puff(&mut self, at: Vec3, rise: f32, dark: f32) {
+        let r = &mut self.rng;
+        let p = Particle {
+            kind: Kind::Puff,
+            pos: at + Vec3::new(r.range(-0.3, 0.3), 0.0, r.range(-0.3, 0.3)),
+            vel: Vec3::new(0.35 + r.range(-0.2, 0.2), rise * r.range(0.8, 1.2), r.range(-0.25, 0.25)),
+            rot: Quat::from_rotation_y(r.range(0.0, 6.0)),
+            spin: Vec3::Y * r.range(-0.6, 0.6),
+            age: 0.0,
+            life: r.range(3.2, 4.6),
+            size: 0,
+            tint: [dark; 3],
+        };
+        self.emit(p);
+    }
+
+    fn flame(&mut self, at: Vec3) {
+        let r = &mut self.rng;
+        let p = Particle {
+            kind: Kind::Flame,
+            pos: at + Vec3::new(r.range(-0.35, 0.35), 0.0, r.range(-0.35, 0.35)),
+            vel: Vec3::new(0.0, r.range(1.4, 2.4), 0.0),
+            rot: Quat::IDENTITY,
+            spin: Vec3::ZERO,
+            age: 0.0,
+            life: r.range(0.35, 0.6),
+            size: (r.f() > 0.5) as usize,
+            tint: [1.0; 3],
+        };
+        self.emit(p);
+    }
+
+    fn unit(&mut self, mission: &Mission, id: u32) -> Option<&mut UnitState> {
+        let mech = mission.mech(id)?;
+        Some(self.units.entry(id).or_insert_with(|| {
+            let mut hp = [0.0; 5];
+            let mut max = [1.0; 5];
+            for l in &mech.limbs {
+                hp[limb_index(l.kind)] = l.hp;
+                max[limb_index(l.kind)] = l.max_hp.max(1.0);
+            }
+            UnitState { hp, max, kick: [0.0; 5], blasted: mech.destroyed, smoke_acc: 0.0, flame_acc: 0.0, wreck_age: 10.0 }
+        }))
+    }
+
+    /// A strike landed (Arena's deferred hit): sparks + debris at the contact
+    /// point, the limb that lost HP recoils, an Angel core flares.
+    pub fn hit(&mut self, id: u32, dir: Vec3, mission: &Mission, visuals: &HashMap<u32, MechVisual>) {
+        let Some(vis) = visuals.get(&id) else { return };
+        let chest = vis.pos + Vec3::Y * super::chest_height(vis.alien);
+        let at = chest - dir * 0.6;
+        let angel = vis.alien.is_some();
+        let hot = if angel { [1.3, 0.55, 0.9] } else { [1.4, 1.0, 0.7] };
+        let mut severed = false;
+        if let Some(mech) = mission.mech(id) {
+            let now: Vec<(usize, f32)> = mech.limbs.iter().map(|l| (limb_index(l.kind), l.hp)).collect();
+            if let Some(st) = self.unit(mission, id) {
+                for (li, hp) in now {
+                    if hp < st.hp[li] - 0.01 {
+                        st.kick[li] = 1.0;
+                        severed |= li > 0 && hp <= 0.0 && st.hp[li] > 0.0;
+                    }
+                    st.hp[li] = hp;
+                }
+            }
+        }
+        self.burst(at, -dir + Vec3::Y * 0.3, if severed { 26 } else { 16 }, if severed { 9 } else { 5 }, hot);
+        if angel && vis.rig.core().is_some() {
+            self.flares.push((id, 0.0));
+        }
+    }
+
+    /// AT Field block: an orange hexagonal ripple facing the attacker.
+    pub fn block(&mut self, id: u32, dir: Vec3, visuals: &HashMap<u32, MechVisual>) {
+        let Some(vis) = visuals.get(&id) else { return };
+        let face = (-dir).normalize_or_zero();
+        let at = vis.pos + Vec3::Y * super::chest_height(vis.alien) + face * 1.25;
+        let rot = Quat::from_rotation_arc(Vec3::Z, if face == Vec3::ZERO { Vec3::Z } else { face });
+        self.ripples.push(Timed { pos: at, rot, age: 0.0 });
+        self.burst(at, face, 8, 0, [0.9, 0.7, 0.3]);
+    }
+
+    /// Point lights for the cross blast (fit in the 8-light budget).
+    pub fn lights(&self) -> Vec<([f32; 3], [f32; 3], f32, f32)> {
+        self.blasts
+            .iter()
+            .filter(|b| b.age < 1.6)
+            .map(|b| {
+                let k = 1.0 - (b.age / 1.6);
+                let p = b.pos + Vec3::Y * 3.0;
+                ([p.x, p.y, p.z], [1.0, 0.55, 0.25], 2600.0 * k * k, 16.0)
+            })
+            .collect()
+    }
+
+    fn place(&mut self, engine: &mut blade_engine::Engine, s: Shape, pos: Vec3, rot: Quat, tint: [f32; 4]) {
+        let pool = &mut self.pools[pool_of(s)];
+        if pool.used == pool.handles.len() {
+            if pool.handles.len() >= 96 {
+                return;
+            }
+            let h = engine.add_object_with_model("fx", pool.model, xf(HIDE, Quat::IDENTITY), blade_engine::DynamicInput::SetPosition);
+            pool.handles.push(h);
+        }
+        let h = pool.handles[pool.used];
+        pool.used += 1;
+        engine.teleport_object(h, xf(pos, rot));
+        engine.set_color_tint(h, tint);
+    }
+
+    pub fn tick(&mut self, engine: &mut blade_engine::Engine, mission: &Mission, visuals: &mut HashMap<u32, MechVisual>, battle: bool, dt: f32) {
+        self.t += dt;
+        let warm = self.t < 0.2;
+        for p in &mut self.pools {
+            p.used = 0;
+        }
+
+        // Aircraft beacons: short red blink, each on its own phase.
+        for i in 0..self.beacons.len() {
+            let (pos, ph) = self.beacons[i];
+            if ((self.t * 0.8 + ph).fract()) < 0.16 {
+                self.place(engine, Shape::Blink, pos, Quat::IDENTITY, [1.0, 1.0, 1.0, FX_TAG]);
+            }
+        }
+
+        if battle {
+            self.tick_units(engine, mission, visuals, warm, dt);
+        }
+
+        // Particles.
+        let mut parts = std::mem::take(&mut self.parts);
+        parts.retain_mut(|p| {
+            p.age += dt;
+            if p.age >= p.life {
+                return false;
+            }
+            let k = p.age / p.life;
+            match p.kind {
+                Kind::Spark => {
+                    p.vel.y -= 11.0 * dt;
+                    p.pos += p.vel * dt;
+                    if p.pos.y < 0.02 {
+                        return false;
+                    }
+                }
+                Kind::Chunk => {
+                    p.vel.y -= 14.0 * dt;
+                    p.pos += p.vel * dt;
+                    p.rot = (Quat::from_scaled_axis(p.spin * dt) * p.rot).normalize();
+                    let floor = CHUNK_R[p.size] * 0.6 - if k > 0.8 { (k - 0.8) * 2.0 } else { 0.0 };
+                    if p.pos.y < floor {
+                        p.pos.y = floor;
+                        if p.vel.y < 0.0 {
+                            p.vel.y *= -0.32;
+                            p.vel.x *= 0.55;
+                            p.vel.z *= 0.55;
+                            p.spin *= 0.5;
+                        }
+                    }
+                }
+                Kind::Puff => {
+                    p.vel *= (-0.35 * dt).exp();
+                    p.pos += p.vel * dt;
+                    p.rot = (Quat::from_scaled_axis(p.spin * dt) * p.rot).normalize();
+                    p.size = if k > 0.86 { 2 } else { ((k * 5.0) as usize).min(3) };
+                }
+                Kind::Flame => {
+                    p.pos += p.vel * dt;
+                }
+            }
+            true
+        });
+        for p in &parts {
+            let k = p.age / p.life;
+            match p.kind {
+                Kind::Spark => {
+                    let rot = Quat::from_rotation_arc(Vec3::Y, p.vel.normalize_or_zero().try_into_unit());
+                    let f = (1.0 - k) * 1.6;
+                    let c = [p.tint[0] * f, p.tint[1] * f * (1.0 - 0.5 * k), p.tint[2] * f * (1.0 - k), FX_TAG];
+                    self.place(engine, Shape::Spark, p.pos, rot, c);
+                }
+                Kind::Chunk => self.place(engine, Shape::Chunk(p.size), p.pos, p.rot, [1.0, 1.0, 1.0, 1.0]),
+                Kind::Puff => {
+                    // Dark and oily at the source, greying as it climbs.
+                    let g = p.tint[0] * (1.0 + 1.3 * k);
+                    self.place(engine, Shape::Puff(p.size), p.pos, p.rot, [g * 1.05, g, g * 1.02, 1.0]);
+                }
+                Kind::Flame => {
+                    let f = 1.0 - k;
+                    self.place(engine, Shape::Flame(p.size), p.pos, Quat::IDENTITY, [1.0 * f + 0.2, 0.7 * f * f + 0.05, 0.5 * f * f, FX_TAG]);
+                }
+            }
+        }
+        self.parts.append(&mut parts);
+
+        // AT Field ripples: three hex rings chase out from the contact point.
+        let mut ripples = std::mem::take(&mut self.ripples);
+        ripples.retain_mut(|r| {
+            r.age += dt;
+            r.age < 0.75
+        });
+        for r in &ripples {
+            for j in 0..3 {
+                let a = r.age - j as f32 * 0.09;
+                if !(0.0..0.48).contains(&a) {
+                    continue;
+                }
+                let k = a / 0.48;
+                let s = ((k * 4.0) as usize).min(3);
+                let f = (1.0 - k) * 1.5 + 0.2;
+                let spin = Quat::from_rotation_z(j as f32 * 0.35);
+                self.place(engine, Shape::Hex(s), r.pos, r.rot * spin, [f, f * 0.85, f * 0.6, FX_TAG]);
+            }
+        }
+        self.ripples = ripples;
+
+        // Cross blast: rises out of the street, holds, then launches skyward.
+        let mut blasts = std::mem::take(&mut self.blasts);
+        blasts.retain_mut(|b| {
+            b.age += dt;
+            b.age < BLAST_SECS
+        });
+        for b in &blasts {
+            let a = b.age;
+            let y = if a < 0.28 {
+                -PILLAR_H * (1.0 - super::smooth01(a / 0.28))
+            } else if a < 1.5 {
+                0.0
+            } else {
+                let u = a - 1.5;
+                28.0 * u * u + 4.0 * u
+            };
+            let flick = 1.0 + 0.18 * (a * 47.0).sin();
+            let heat = if a < 1.5 { 1.0 } else { 1.0 - (a - 1.5) / (BLAST_SECS - 1.5) };
+            let c = [1.5 * flick * heat + 0.3, (0.9 * heat + 0.15) * flick, (0.55 * heat * heat + 0.05) * flick, FX_TAG];
+            self.place(engine, Shape::Cross, b.pos + Vec3::Y * y, b.rot, c);
+            if a < 0.8 {
+                let k = a / 0.8;
+                let s = ((k * 4.0) as usize).min(3);
+                let f = (1.0 - k) * 1.8;
+                self.place(engine, Shape::Shock(s), b.pos + Vec3::Y * 0.08, Quat::IDENTITY, [f, f * 0.6, f * 0.35, FX_TAG]);
+            }
+        }
+        self.blasts = blasts;
+
+        // Hide what is left over; trim pools that stayed oversized.
+        for p in &mut self.pools {
+            for j in p.used..p.shown.min(p.handles.len()) {
+                engine.teleport_object(p.handles[j], xf(HIDE, Quat::IDENTITY));
+            }
+            p.shown = p.used;
+            if p.handles.len() > p.used + 4 {
+                p.idle += dt;
+                if p.idle > 2.5 {
+                    if let Some(h) = p.handles.pop() {
+                        engine.remove_object(h);
+                    }
+                }
+            } else {
+                p.idle = 0.0;
+            }
+        }
+    }
+
+    fn tick_units(&mut self, engine: &mut blade_engine::Engine, mission: &Mission, visuals: &mut HashMap<u32, MechVisual>, warm: bool, dt: f32) {
+        // Collateral damage: each lost point of city protection lights a
+        // facade fire along the canyon walls (capped).
+        if self.city_seen < 0.0 {
+            self.city_seen = mission.city_hp;
+        }
+        while mission.city_hp < self.city_seen - 0.5 {
+            self.city_seen -= 3.0;
+            if self.burn_sites.len() >= 5 {
+                continue;
+            }
+            let (lo, hi) = crate::procgen::skyline::street_bounds(0.0);
+            let n = self.burn_sites.len();
+            let x = lo.x + 4.0 + (n as f32 * 0.37 + 0.2).fract() * (hi.x - lo.x - 3.0);
+            let z = if n % 2 == 0 { lo.y - 1.6 } else { hi.y + 1.6 };
+            let y = 3.0 + (n as f32 * 0.53).fract() * 5.0;
+            self.burn_sites.push((Vec3::new(x, y, z), 0.0));
+        }
+
+        for i in 0..self.burn_sites.len() {
+            let (pos, acc) = self.burn_sites[i];
+            let acc = acc + dt * 2.6;
+            let n = acc as usize;
+            for _ in 0..n {
+                self.puff(pos, 1.3, 0.75);
+                if self.rng.f() < 0.6 {
+                    self.flame(pos + Vec3::Y * -0.3);
+                }
+            }
+            self.burn_sites[i].1 = acc - n as f32;
+        }
+
+        let mut flares = std::mem::take(&mut self.flares);
+        flares.retain_mut(|f| {
+            f.1 += dt;
+            f.1 < 0.42
+        });
+        for &(id, age) in &flares {
+            if let Some((c, r)) = visuals.get(&id).and_then(|v| v.rig.core()) {
+                let k = age / 0.42;
+                let s = if k < 0.25 { 0 } else if k < 0.55 { 1 } else { 2 }.min(if r > 0.4 { 2 } else { 1 });
+                let f = (1.0 - k) * 2.2 + 0.2;
+                self.place(engine, Shape::Flare(s), c, Quat::IDENTITY, [f, f * 0.55, f * 0.5, FX_TAG]);
+            }
+        }
+        self.flares = flares;
+
+        for mech in &mission.mechs {
+            let id = mech.id;
+            let Some(vis) = visuals.get_mut(&id) else { continue };
+            let locked = vis.death_locked;
+            let pos = vis.pos;
+            let core = vis.rig.core();
+            let Some(st) = self.unit(mission, id) else { continue };
+            for k in st.kick.iter_mut() {
+                *k = (*k - dt / 0.45).max(0.0);
+            }
+            let ease: [f32; 5] = st.kick.map(|k| super::smooth01(k));
+            let lost: [bool; 5] = std::array::from_fn(|i| i > 0 && st.hp[i] <= 0.0);
+            let torso = st.hp[0] / st.max[0];
+            let new_blast = locked && !st.blasted;
+            if locked {
+                st.blasted = true;
+                st.wreck_age = if new_blast { 0.0 } else { st.wreck_age + dt };
+            }
+            let wreck_age = st.wreck_age;
+            vis.rig.set_damage(lost, ease);
+            let angel = vis.alien.is_some();
+            if new_blast && !warm {
+                if angel {
+                    self.blasts.push(Timed { pos, rot: Quat::IDENTITY, age: 0.0 });
+                }
+                self.burst(pos + Vec3::Y * 1.6, Vec3::Y, 30, 12, [1.5, 0.9, 0.5]);
+                for _ in 0..6 {
+                    self.puff(pos + Vec3::Y * 0.8, 2.2, 0.6);
+                }
+            }
+            if locked {
+                // Wreck fire: hot for the first seconds, then a smoulder.
+                let st = self.units.get_mut(&id).unwrap();
+                st.smoke_acc += dt * if wreck_age < 5.0 { 4.0 } else { 2.2 };
+                st.flame_acc += dt * if wreck_age < 5.0 { 7.0 } else { 2.5 };
+                let (ns, nf) = (st.smoke_acc as usize, st.flame_acc as usize);
+                st.smoke_acc -= ns as f32;
+                st.flame_acc -= nf as f32;
+                for _ in 0..ns {
+                    self.puff(pos + Vec3::Y * 0.9, 1.5, 0.55);
+                }
+                for _ in 0..nf {
+                    self.flame(pos + Vec3::Y * 0.35);
+                }
+                continue;
+            }
+            // Dim core: a dark shell closes over a weakened Angel core.
+            if let (true, Some((c, r))) = (angel && torso < 0.4, core) {
+                let s = DIM_R.iter().position(|&d| d >= r * 1.08).unwrap_or(DIM_R.len() - 1);
+                let throb = if torso > 0.0 { 0.8 + 0.25 * (self.t * 6.0).sin().abs() } else { 0.6 };
+                self.place(engine, Shape::DimCore(s), c, Quat::IDENTITY, [throb, throb, throb, 1.0]);
+            }
+            // Severed stumps drip sparks.
+            for (li, gone) in lost.iter().enumerate() {
+                if *gone && self.rng.f() < dt * 4.0 {
+                    if let Some(at) = visuals.get(&id).and_then(|v| v.rig.stump(li)) {
+                        self.burst(at, Vec3::Y * -0.2, 3, 0, [1.4, 0.9, 0.5]);
+                    }
+                }
+            }
+        }
+        let alive: HashSet<u32> = mission.mechs.iter().map(|m| m.id).collect();
+        self.units.retain(|id, _| alive.contains(id));
+    }
+}
+
+trait UnitOr {
+    fn try_into_unit(self) -> Vec3;
+}
+impl UnitOr for Vec3 {
+    fn try_into_unit(self) -> Vec3 {
+        if self == Vec3::ZERO { Vec3::Y } else { self }
+    }
+}
+
+fn xf(pos: Vec3, q: Quat) -> blade_engine::Transform {
+    blade_engine::Transform {
+        position: pos.into(),
+        orientation: mint::Quaternion { s: q.w, v: [q.x, q.y, q.z].into() },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pool_indices_cover_every_shape_once() {
+        let shapes: Vec<Shape> = std::iter::once(Shape::Spark)
+            .chain((0..2).map(Shape::Chunk))
+            .chain((0..4).map(Shape::Puff))
+            .chain((0..2).map(Shape::Flame))
+            .chain((0..4).map(Shape::Hex))
+            .chain((0..4).map(Shape::Shock))
+            .chain((0..3).map(Shape::Flare))
+            .chain((0..4).map(Shape::DimCore))
+            .chain([Shape::Cross, Shape::Blink])
+            .collect();
+        let idx: Vec<usize> = shapes.iter().map(|&s| pool_of(s)).collect();
+        assert_eq!(idx, (0..POOLS).collect::<Vec<_>>());
+    }
+}

@@ -1,6 +1,7 @@
 //! Battle stage + city overview: Kenney road tiles, Space Kit underground,
 //! Procedural Eva mechs and Angels (src/procgen/units.rs), street/hangar lights.
 
+mod fx;
 mod skyline;
 mod units;
 
@@ -279,6 +280,8 @@ pub struct Arena {
     core_pulse: HashMap<u32, f32>,
     /// Persistent local-light handles (Blade tip uses handle-based LocalLight).
     light_handles: Vec<blade_engine::LightHandle>,
+    /// Sparks, debris, smoke, blasts, ripples, beacons (render/fx.rs).
+    fx: fx::Fx,
 }
 
 impl Arena {
@@ -306,7 +309,9 @@ impl Arena {
             }
         }
 
+        let beacons = if sky.is_some() { skyline::Skyline::beacon_points(9.0, 36) } else { Vec::new() };
         Self {
+            fx: fx::Fx::spawn(engine, beacons),
             kind: mode,
             visuals,
             stage_handles,
@@ -332,6 +337,7 @@ impl Arena {
         self.at_field_pulse.clear();
         self.at_field_break.clear();
         self.core_pulse.clear();
+        self.fx.clear(engine);
         for h in self.stage_handles.drain(..) {
             engine.remove_object(h);
         }
@@ -596,6 +602,9 @@ impl Arena {
         }
 
         if self.kind == ViewMode::Battle {
+            for (p, c, i, r) in self.fx.lights() {
+                push(&mut lights, p, c, i, r);
+            }
             // Impact pulse first so it wins a slot under the 8-light cap.
             for flash in &self.impact_flashes {
                 let k = impact_envelope(flash.t, flash.duration);
@@ -718,6 +727,7 @@ impl Arena {
         if let Some(sky) = self.skyline.as_mut() {
             sky.tick(engine, dt);
         }
+        self.fx.tick(engine, mission, &mut self.visuals, self.kind == ViewMode::Battle, dt);
         if self.kind != ViewMode::Battle {
             return;
         }
@@ -736,9 +746,11 @@ impl Arena {
         for (tid, dur, dir, at_field, shattered, kind) in due {
             if at_field {
                 self.spawn_at_field_fx(tid, shattered);
+                self.fx.block(tid, dir, &self.visuals);
             } else {
                 self.play_hit(tid, dur, dir);
                 self.spawn_impact(tid, dir, kind);
+                self.fx.hit(tid, dir, mission, &self.visuals);
             }
         }
 
@@ -759,6 +771,8 @@ impl Arena {
             *t = (*t - dt).max(0.0);
         }
         self.core_pulse.retain(|_, t| *t > 0.0);
+        // A wreck collapses when the killing blow lands, not when it is dealt.
+        let incoming: Vec<u32> = self.pending_hits.iter().map(|p| p.target_id).collect();
 
         for mech in &mission.mechs {
             let Some(vis) = self.visuals.get_mut(&mech.id) else {
@@ -904,7 +918,7 @@ impl Arena {
             }
             vis.rig.tint(engine, tint);
 
-            if mech.destroyed {
+            if mech.destroyed && (vis.death_locked || !incoming.contains(&mech.id)) {
                 if !vis.death_locked {
                     vis.death_locked = true;
                     vis.death_age = 0.0;
@@ -1703,7 +1717,7 @@ pub fn pull_into_street(focus: Vec3, eye: Vec3) -> Vec3 {
     Vec3::new(p.x, eye.y, p.y)
 }
 
-const STREET_CAM_MARGIN: f32 = 0.5;
+const STREET_CAM_MARGIN: f32 = 1.6;
 
 /// Street-lamp posts (sodium and neon fixtures), world xz.
 fn lamp_posts() -> Vec<Vec2> {
