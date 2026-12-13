@@ -693,8 +693,7 @@ fn cluster(set: &mut LayerSet, rng: &mut Rng, c: Vec2, size: Vec2, pitch: f32, h
 /// clusters at the east and north-east (the battle camera's view corridor
 /// and the overview's look direction), and a sparse outer ring so every
 /// direction has a skyline.
-fn far_field(set: &mut LayerSet, rng: &mut Rng, reserved: &[(i32, i32)]) {
-    let _ = reserved;
+fn far_field(set: &mut LayerSet, rng: &mut Rng) {
     let (lo, hi) = (-(MARGIN + 5), GRID + MARGIN + 5);
     for x in lo..hi {
         for z in lo..hi {
@@ -817,7 +816,7 @@ pub fn build() -> Skyline {
     let mut city = LayerSet::new();
     let reserved: Vec<(i32, i32)> = POPUP_SITES.iter().map(|&(x, z, _, _)| (x, z)).collect();
     hero_ring(&mut city, &mut rng, &reserved);
-    far_field(&mut city, &mut rng, &reserved);
+    far_field(&mut city, &mut rng);
     pylons(&mut city);
     basin(&mut city, &mut rng);
 
