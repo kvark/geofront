@@ -374,6 +374,13 @@ impl Mesh {
     }
 
     /// Move every vertex (part-local re-centring).
+    /// Uniform scale about the origin (normals are unchanged).
+    pub fn scale(&mut self, k: f32) {
+        for v in &mut self.verts {
+            v.pos *= k;
+        }
+    }
+
     pub fn translate(&mut self, by: Vec3) {
         for v in &mut self.verts {
             v.pos += by;

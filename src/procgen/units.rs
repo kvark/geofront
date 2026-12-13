@@ -31,6 +31,7 @@ pub enum UnitKind {
     Splinter,
 }
 
+#[cfg(test)]
 pub const KINDS: [UnitKind; 4] = [UnitKind::Coil, UnitKind::Bastion, UnitKind::Mass, UnitKind::Splinter];
 
 impl UnitKind {
@@ -152,9 +153,12 @@ impl UL {
                     m([1.0; 3], 0.0, 1.0, [4.0, 3.4, 0.7])
                 }
             }
-            UL::Core => m([1.0; 3], 0.0, 1.0, [6.0, 0.2, 0.05]),
+            // The core is a lit, glossy red sphere (not a flat disc): shaded by
+            // the toon ramp but with an emissive floor so it glows. The sum of
+            // its emissive stays under the flat-emissive threshold on purpose.
+            UL::Core => m([0.9, 0.035, 0.03], 0.0, 0.45, [1.9, 0.05, 0.03]),
             UL::Corona => m([1.0; 3], 0.0, 1.0, [2.7, 0.08, 0.04]),
-            UL::CoreHot => m([1.0; 3], 0.0, 1.0, [9.0, 5.2, 1.4]),
+            UL::CoreHot => m([1.0; 3], 0.0, 1.0, [6.0, 3.6, 3.2]),
             UL::Cable => m([1.0; 3], 0.0, 1.0, [2.3, 0.3, 0.15]),
             UL::Whip => m([1.0; 3], 0.0, 1.0, [2.8, 1.8, 3.8]),
             UL::Ink => m([0.0; 3], 0.0, 1.0, [0.0; 3]),
@@ -183,6 +187,12 @@ impl UnitSet {
     }
     pub fn triangle_count(&self) -> usize {
         self.meshes.iter().map(Mesh::triangle_count).sum()
+    }
+
+    fn scale(&mut self, k: f32) {
+        for m in &mut self.meshes {
+            m.scale(k);
+        }
     }
 
     fn translate(&mut self, by: Vec3) {
@@ -218,11 +228,12 @@ impl UnitSet {
     fn spike(&mut self, l: UL, base: Vec3, tip: Vec3, hu: Vec3, hv: Vec3) {
         self.meshes[l.idx()].spike(base, tip, hu, hv, Surf::Unit, 0.5);
     }
-    /// A core: deep red halo behind, orange body, hot centre poking out.
+    /// A core: a shaded red sphere with a deep red halo behind it and a
+    /// small pale glint toward the upper left of the lens.
     fn core(&mut self, c: Vec3, r: f32) {
-        self.ball(UL::Corona, c - Vec3::Z * r * 0.5, r * 1.22);
+        self.ball(UL::Corona, c - Vec3::Z * r * 0.45, r * 1.18);
         self.ball(UL::Core, c, r);
-        self.ball(UL::CoreHot, c + Vec3::Z * r * 0.55, r * 0.55);
+        self.ball(UL::CoreHot, c + v(-0.4, 0.45, 0.78).normalize() * r * 0.96, r * 0.17);
     }
     fn ball(&mut self, l: UL, c: Vec3, r: f32) {
         self.meshes[l.idx()].sphere(c, r, 8, 12, Surf::Unit, 0.5);
@@ -251,11 +262,19 @@ pub struct PartDef {
 
 #[derive(Clone, Debug)]
 pub struct Rig {
-    pub kind: UnitKind,
     pub parts: Vec<PartDef>,
 }
 
 impl Rig {
+    /// Uniformly rescale every part and pivot.
+    fn scaled(mut self, k: f32) -> Self {
+        for p in &mut self.parts {
+            p.offset *= k;
+            p.set.scale(k);
+        }
+        self
+    }
+
     pub fn triangle_count(&self) -> usize {
         self.parts.iter().map(|p| p.set.triangle_count()).sum()
     }
@@ -321,124 +340,133 @@ pub const H_LEG_R: usize = 9;
 fn eva(kind: UnitKind) -> Rig {
     let bastion = kind == UnitKind::Bastion;
     let mut b = B::new();
+    // Lanky Unit-01 proportions: narrow hips and waist, a hunched chest,
+    // small head, long slim limbs with round joints.
     let pel = b.abs("pelvis", None, v(0.0, 1.62, 0.0), Quat::IDENTITY, |s| {
-        s.block(UL::Plate2, v(0.0, 1.70, 0.0), v(0.28, 0.09, 0.17));
-        s.block(UL::Dark, v(0.0, 1.55, 0.0), v(0.2, 0.1, 0.12));
+        s.block(UL::Plate2, v(0.0, 1.70, 0.0), v(0.19, 0.08, 0.13));
+        s.block(UL::Dark, v(0.0, 1.55, 0.0), v(0.14, 0.1, 0.1));
         for sx in [-1.0, 1.0] {
             s.convex(UL::Plate, &[
-                v(sx * 0.26, 1.80, -0.2), v(sx * 0.26, 1.80, 0.2), v(sx * 0.40, 1.62, -0.2), v(sx * 0.40, 1.62, 0.2),
-                v(sx * 0.30, 1.38, -0.15), v(sx * 0.30, 1.38, 0.15),
+                v(sx * 0.17, 1.78, -0.15), v(sx * 0.17, 1.78, 0.15), v(sx * 0.29, 1.62, -0.14), v(sx * 0.29, 1.62, 0.14),
+                v(sx * 0.22, 1.4, -0.1), v(sx * 0.22, 1.4, 0.1),
             ]);
         }
-        s.convex(UL::Plate2, &[v(-0.14, 1.78, 0.17), v(0.14, 1.78, 0.17), v(-0.1, 1.46, 0.2), v(0.1, 1.46, 0.2), v(0.0, 1.78, 0.26)]);
+        s.convex(UL::Plate2, &[v(-0.09, 1.76, 0.13), v(0.09, 1.76, 0.13), v(-0.07, 1.48, 0.15), v(0.07, 1.48, 0.15), v(0.0, 1.76, 0.2)]);
     });
-    let torso = b.abs("torso", Some(pel), v(0.0, 1.92, 0.0), rx(0.30), |s| {
-        // Narrow waist, then the chest flares into the shoulders.
-        s.limb(UL::Dark, v(0.0, 1.8, 0.0), v(0.0, 2.2, 0.0), 0.15, 0.17);
+    let torso = b.abs("torso", Some(pel), v(0.0, 1.92, 0.0), rx(0.40), |s| {
+        // Wasp waist, then the ribcage swells into narrow, rounded shoulders.
+        s.limb(UL::Dark, v(0.0, 1.8, 0.0), v(0.0, 2.2, 0.0), 0.1, 0.12);
         s.convex(UL::Plate, &[
-            v(-0.2, 2.12, -0.15), v(0.2, 2.12, -0.15), v(0.2, 2.12, 0.15), v(-0.2, 2.12, 0.15),
-            v(-0.5, 2.88, -0.26), v(0.5, 2.88, -0.26), v(0.5, 2.88, 0.27), v(-0.5, 2.88, 0.27),
+            v(-0.13, 2.12, -0.1), v(0.13, 2.12, -0.1), v(0.13, 2.12, 0.1), v(-0.13, 2.12, 0.1),
+            v(-0.36, 2.86, -0.2), v(0.36, 2.86, -0.2), v(0.36, 2.86, 0.2), v(-0.36, 2.86, 0.2),
+            v(-0.28, 2.5, -0.17), v(0.28, 2.5, -0.17), v(0.28, 2.5, 0.19), v(-0.28, 2.5, 0.19),
+        ]);
+        // Hunched upper back.
+        s.convex(UL::Plate2, &[
+            v(-0.2, 2.46, -0.16), v(0.2, 2.46, -0.16), v(-0.15, 3.0, -0.3), v(0.15, 3.0, -0.3),
+            v(-0.24, 2.8, -0.12), v(0.24, 2.8, -0.12), v(-0.12, 3.02, -0.18), v(0.12, 3.02, -0.18),
         ]);
         s.convex(UL::Plate2, &[
-            v(-0.3, 2.28, 0.19), v(0.3, 2.28, 0.19), v(-0.42, 2.8, 0.29), v(0.42, 2.8, 0.29),
-            v(-0.3, 2.28, 0.13), v(0.3, 2.28, 0.13), v(-0.42, 2.8, 0.2), v(0.42, 2.8, 0.2),
+            v(-0.2, 2.3, 0.15), v(0.2, 2.3, 0.15), v(-0.3, 2.8, 0.22), v(0.3, 2.8, 0.22),
+            v(-0.2, 2.3, 0.1), v(0.2, 2.3, 0.1), v(-0.3, 2.8, 0.16), v(0.3, 2.8, 0.16),
         ]);
-        s.block(UL::Glow, v(0.0, 2.55, 0.285), v(0.02, 0.2, 0.012));
-        s.block(UL::Dark, v(0.0, 2.95, 0.0), v(0.1, 0.1, 0.1));
+        s.block(UL::Glow, v(0.0, 2.55, 0.215), v(0.016, 0.2, 0.01));
+        s.block(UL::Dark, v(0.0, 2.95, 0.0), v(0.06, 0.1, 0.06));
         for sx in [-1.0f32, 1.0] {
-            // Shoulder pad over the arm joint.
+            // Round shoulder joint with a slim armour cap.
+            s.ball(UL::Plate, v(sx * 0.4, 2.78, 0.0), 0.15);
             s.convex(UL::Plate, &[
-                v(sx * 0.36, 2.92, -0.25), v(sx * 0.36, 2.92, 0.27), v(sx * 0.8, 2.82, -0.2), v(sx * 0.8, 2.82, 0.22),
-                v(sx * 0.36, 2.62, -0.2), v(sx * 0.36, 2.62, 0.22), v(sx * 0.76, 2.55, -0.16), v(sx * 0.76, 2.55, 0.18),
+                v(sx * 0.3, 2.95, -0.16), v(sx * 0.3, 2.95, 0.17), v(sx * 0.55, 2.86, -0.12), v(sx * 0.55, 2.86, 0.14),
+                v(sx * 0.3, 2.72, -0.14), v(sx * 0.3, 2.72, 0.15), v(sx * 0.52, 2.66, -0.1), v(sx * 0.52, 2.66, 0.12),
             ]);
             if bastion {
-                s.spike(UL::Plate2, v(sx * 0.72, 2.84, 0.2), v(sx * 0.84, 2.98, 0.66), v(0.07, 0.0, 0.0), v(0.0, 0.06, 0.0));
-                s.block(UL::Glow, v(sx * 0.6, 2.92, 0.0), v(0.14, 0.012, 0.18));
+                s.spike(UL::Plate2, v(sx * 0.5, 2.88, 0.12), v(sx * 0.62, 3.0, 0.52), v(0.05, 0.0, 0.0), v(0.0, 0.045, 0.0));
+                s.block(UL::Glow, v(sx * 0.44, 2.95, 0.0), v(0.1, 0.01, 0.14));
             }
         }
         if !bastion {
             // The tall folded shoulder pylon of Unit-01.
             s.convex(UL::Plate, &[
-                v(0.48, 2.9, -0.24), v(0.8, 2.9, -0.24), v(0.8, 2.9, 0.2), v(0.48, 2.9, 0.2),
-                v(0.58, 3.7, -0.36), v(0.78, 3.7, -0.36), v(0.78, 3.55, -0.12), v(0.58, 3.55, -0.12),
+            v(0.36, 2.92, -0.2), v(0.58, 2.92, -0.2), v(0.58, 2.92, 0.14), v(0.36, 2.92, 0.14),
+                v(0.44, 3.72, -0.3), v(0.58, 3.72, -0.3), v(0.58, 3.55, -0.1), v(0.44, 3.55, -0.1),
             ]);
-            s.block(UL::Glow, v(0.795, 3.25, -0.2), v(0.012, 0.3, 0.035));
+            s.block(UL::Glow, v(0.585, 3.25, -0.16), v(0.01, 0.28, 0.028));
         }
         // Back plate, umbilical socket and the cable stub.
-        s.block(UL::Plate2, v(0.0, 2.52, -0.33), v(0.3, 0.34, 0.07));
-        s.block(UL::Dark, v(0.0, 2.55, -0.43), v(0.11, 0.11, 0.05));
-        let cable = [v(0.0, 2.55, -0.5), v(0.0, 2.85, -0.78), v(0.0, 2.75, -1.1), v(0.0, 2.3, -1.3), v(0.0, 1.7, -1.3)];
+        s.block(UL::Plate2, v(0.0, 2.52, -0.25), v(0.2, 0.3, 0.06));
+        s.block(UL::Dark, v(0.0, 2.55, -0.33), v(0.08, 0.08, 0.045));
+        let cable = [v(0.0, 2.55, -0.4), v(0.0, 2.85, -0.7), v(0.0, 2.75, -1.05), v(0.0, 2.3, -1.25), v(0.0, 1.7, -1.25)];
         for w in cable.windows(2) {
-            s.beam(UL::Cable, w[0], w[1], 0.045);
+            s.beam(UL::Cable, w[0], w[1], 0.04);
         }
     });
-    b.abs("head", Some(torso), v(0.0, 2.95, 0.02), rx(-0.04), |s| {
+    b.abs("head", Some(torso), v(0.0, 2.95, 0.02), rx(-0.16), |s| {
+        // A small, tapered head: chin forward, narrow crown.
         s.convex(UL::Plate, &[
-            v(-0.16, 3.0, -0.2), v(0.16, 3.0, -0.2), v(-0.14, 3.46, -0.17), v(0.14, 3.46, -0.17),
-            v(-0.15, 3.0, 0.18), v(0.15, 3.0, 0.18), v(-0.13, 3.44, 0.22), v(0.13, 3.44, 0.22),
+            v(-0.1, 3.0, -0.14), v(0.1, 3.0, -0.14), v(-0.085, 3.4, -0.12), v(0.085, 3.4, -0.12),
+            v(-0.11, 3.0, 0.13), v(0.11, 3.0, 0.13), v(-0.09, 3.38, 0.17), v(0.09, 3.38, 0.17),
         ]);
-        // Muzzle / jaw plate jutting forward.
         s.convex(UL::Plate2, &[
-            v(-0.11, 3.04, 0.17), v(0.11, 3.04, 0.17), v(-0.12, 3.34, 0.21), v(0.12, 3.34, 0.21),
-            v(-0.08, 3.0, 0.36), v(0.08, 3.0, 0.36), v(-0.06, 3.1, 0.36), v(0.06, 3.1, 0.36),
+            v(-0.07, 3.03, 0.12), v(0.07, 3.03, 0.12), v(-0.08, 3.28, 0.16), v(0.08, 3.28, 0.16),
+            v(-0.05, 2.99, 0.3), v(0.05, 2.99, 0.3), v(-0.04, 3.08, 0.3), v(0.04, 3.08, 0.3),
         ]);
-        s.block(UL::Dark, v(0.0, 3.28, 0.228), v(0.14, 0.04, 0.01));
-        s.block(UL::Dark, v(0.0, 3.1, 0.365), v(0.05, 0.006, 0.006));
+        s.block(UL::Dark, v(0.0, 3.24, 0.178), v(0.1, 0.035, 0.008));
+        s.block(UL::Dark, v(0.0, 3.07, 0.3), v(0.035, 0.005, 0.005));
         for sx in [-1.0f32, 1.0] {
-            s.block(UL::Eye, v(sx * 0.085, 3.285, 0.24), v(0.05, 0.012, 0.01));
+            s.block(UL::Eye, v(sx * 0.06, 3.245, 0.185), v(0.035, 0.01, 0.008));
             if bastion {
-                s.block(UL::Eye, v(sx * 0.07, 3.215, 0.236), v(0.04, 0.01, 0.01));
-                s.spike(UL::Plate2, v(sx * 0.1, 3.44, 0.04), v(sx * 0.36, 3.8, 0.2), v(0.0, 0.0, 0.06), v(0.05, 0.0, 0.0));
+                s.block(UL::Eye, v(sx * 0.05, 3.18, 0.182), v(0.03, 0.008, 0.008));
+                s.spike(UL::Plate2, v(sx * 0.07, 3.4, 0.03), v(sx * 0.3, 3.78, 0.16), v(0.0, 0.0, 0.05), v(0.04, 0.0, 0.0));
             }
-            s.block(UL::Plate2, v(sx * 0.18, 3.2, 0.0), v(0.025, 0.14, 0.14));
+            s.block(UL::Plate2, v(sx * 0.12, 3.18, 0.0), v(0.018, 0.1, 0.1));
         }
         if !bastion {
-            s.spike(UL::Plate, v(0.0, 3.45, 0.1), v(0.0, 3.98, 0.4), v(0.05, 0.0, 0.0), v(0.0, 0.0, 0.07));
+            s.spike(UL::Plate, v(0.0, 3.4, 0.08), v(0.0, 3.92, 0.34), v(0.04, 0.0, 0.0), v(0.0, 0.0, 0.055));
         } else {
-            s.block(UL::Glow, v(0.0, 3.46, 0.0), v(0.015, 0.02, 0.15));
+            s.block(UL::Glow, v(0.0, 3.42, 0.0), v(0.012, 0.016, 0.12));
         }
     });
     for (si, sx) in [(0usize, -1.0f32), (1, 1.0)] {
-        let s0 = v(sx * 0.62, 2.72, 0.0);
-        let e0 = v(sx * 0.7, 1.95, 0.05);
-        let w0 = v(sx * 0.72, 1.2, 0.24);
-        let up = b.abs(if si == 0 { "arm-l-up" } else { "arm-r-up" }, Some(torso), s0, rx(-0.42), |s| {
-            s.ball(UL::Dark, s0, 0.1);
-            s.limb(UL::Plate, s0, e0, 0.1, 0.085);
-            s.block(UL::Plate2, (s0 + e0) * 0.5 + v(sx * 0.07, 0.1, 0.0), v(0.03, 0.2, 0.09));
+        let s0 = v(sx * 0.46, 2.78, 0.0);
+        let e0 = v(sx * 0.5, 1.8, 0.04);
+        let w0 = v(sx * 0.5, 0.84, 0.2);
+        let up = b.abs(if si == 0 { "arm-l-up" } else { "arm-r-up" }, Some(torso), s0, rx(-0.34), |s| {
+            s.ball(UL::Dark, s0, 0.075);
+            s.limb(UL::Plate, s0, e0, 0.068, 0.052);
+            s.block(UL::Plate2, (s0 + e0) * 0.5 + v(sx * 0.05, 0.12, 0.0), v(0.02, 0.2, 0.06));
         });
         b.abs(if si == 0 { "arm-l-lo" } else { "arm-r-lo" }, Some(up), e0, rx(0.0), |s| {
-            s.ball(UL::Dark, e0, 0.08);
-            s.limb(UL::Plate, e0, w0, 0.09, 0.062);
-            s.limb(UL::Plate2, e0 + v(sx * 0.08, -0.05, 0.0), w0 + v(sx * 0.06, 0.1, 0.0), 0.035, 0.03);
-            s.block(UL::Dark, w0 + v(0.0, -0.1, 0.03), v(0.06, 0.1, 0.05));
+            s.ball(UL::Plate, e0, 0.075);
+            s.limb(UL::Plate, e0, w0, 0.056, 0.04);
+            s.limb(UL::Plate2, e0 + v(sx * 0.05, -0.05, 0.0), w0 + v(sx * 0.04, 0.12, 0.0), 0.022, 0.02);
+            s.block(UL::Dark, w0 + v(0.0, -0.08, 0.02), v(0.04, 0.08, 0.035));
             for k in [-1.0f32, 0.0, 1.0] {
-                s.limb(UL::Dark, w0 + v(k * 0.04, -0.17, 0.05), w0 + v(k * 0.05, -0.34, 0.1), 0.014, 0.01);
+                s.limb(UL::Dark, w0 + v(k * 0.03, -0.14, 0.03), w0 + v(k * 0.04, -0.4, 0.1), 0.012, 0.007);
             }
         });
     }
     for (si, sx) in [(0usize, -1.0f32), (1, 1.0)] {
-        let h0 = v(sx * 0.22, 1.62, 0.0);
-        let k0 = v(sx * 0.25, 0.86, 0.06);
-        let a0 = v(sx * 0.26, 0.22, -0.02);
+        let h0 = v(sx * 0.15, 1.62, 0.0);
+        let k0 = v(sx * 0.17, 0.88, 0.1);
+        let a0 = v(sx * 0.17, 0.22, -0.04);
         let up = b.abs(if si == 0 { "leg-l-up" } else { "leg-r-up" }, Some(pel), h0, Quat::IDENTITY, |s| {
-            s.ball(UL::Dark, h0, 0.11);
-            s.limb2(UL::Plate, h0, k0, Vec2::new(0.13, 0.14), Vec2::new(0.095, 0.1));
-            s.limb2(UL::Plate2, h0 + v(0.0, -0.12, 0.1), k0 + v(0.0, 0.1, 0.09), Vec2::new(0.08, 0.025), Vec2::new(0.07, 0.025));
+            s.ball(UL::Dark, h0, 0.085);
+            s.limb2(UL::Plate, h0, k0, Vec2::new(0.095, 0.1), Vec2::new(0.065, 0.07));
+            s.limb2(UL::Plate2, h0 + v(0.0, -0.12, 0.08), k0 + v(0.0, 0.1, 0.07), Vec2::new(0.05, 0.02), Vec2::new(0.045, 0.02));
         });
         b.abs(if si == 0 { "leg-l-lo" } else { "leg-r-lo" }, Some(up), k0, Quat::IDENTITY, |s| {
-            s.ball(UL::Dark, k0, 0.09);
-            s.limb2(UL::Plate, k0, a0, Vec2::new(0.1, 0.11), Vec2::new(0.07, 0.08));
-            s.block(UL::Plate2, (k0 + a0) * 0.5 + v(0.0, 0.05, -0.1), v(0.07, 0.22, 0.04));
-            s.spike(UL::Plate2, k0 + v(0.0, 0.0, 0.1), k0 + v(0.0, 0.08, 0.3), v(0.05, 0.0, 0.0), v(0.0, 0.05, 0.0));
+            s.ball(UL::Plate, k0, 0.075);
+            s.limb2(UL::Plate, k0, a0, Vec2::new(0.07, 0.078), Vec2::new(0.048, 0.055));
+            s.block(UL::Plate2, (k0 + a0) * 0.5 + v(0.0, 0.05, -0.07), v(0.045, 0.2, 0.03));
+            s.spike(UL::Plate2, k0 + v(0.0, 0.0, 0.08), k0 + v(0.0, 0.07, 0.26), v(0.04, 0.0, 0.0), v(0.0, 0.04, 0.0));
             // Foot: heel block + tapered toe.
             s.convex(UL::Plate2, &[
-                v(sx * 0.26 - 0.1, 0.0, -0.14), v(sx * 0.26 + 0.1, 0.0, -0.14), v(sx * 0.26 - 0.1, 0.16, -0.1), v(sx * 0.26 + 0.1, 0.16, -0.1),
-                v(sx * 0.26 - 0.08, 0.0, 0.44), v(sx * 0.26 + 0.08, 0.0, 0.44), v(sx * 0.26 - 0.07, 0.07, 0.4), v(sx * 0.26 + 0.07, 0.07, 0.4),
+                v(sx * 0.17 - 0.07, 0.0, -0.1), v(sx * 0.17 + 0.07, 0.0, -0.1), v(sx * 0.17 - 0.06, 0.13, -0.07), v(sx * 0.17 + 0.06, 0.13, -0.07),
+                v(sx * 0.17 - 0.055, 0.0, 0.36), v(sx * 0.17 + 0.055, 0.0, 0.36), v(sx * 0.17 - 0.05, 0.06, 0.33), v(sx * 0.17 + 0.05, 0.06, 0.33),
             ]);
         });
     }
-    Rig { kind, parts: b.parts }
+    Rig { parts: b.parts }
 }
 
 // ------------------------------------------------------------- Sachiel
@@ -485,19 +513,30 @@ fn sachiel() -> Rig {
     });
     b.abs("head", Some(torso), v(0.0, 3.35, 0.2), rx(-0.25), |s| {
         s.limb(UL::Hide, v(0.0, 3.3, 0.1), v(0.0, 3.7, 0.2), 0.16, 0.22);
-        // Bird-skull mask: wide brow, a long beak, hollow sockets.
+        // Bird skull: a domed cranium, a long hooked beak, deep hollow sockets.
         s.convex(UL::Bone, &[
-            v(-0.26, 3.95, 0.05), v(0.26, 3.95, 0.05), v(-0.22, 3.55, 0.1), v(0.22, 3.55, 0.1),
-            v(-0.13, 3.82, 0.52), v(0.13, 3.82, 0.52), v(0.0, 3.5, 0.78),
+            v(-0.28, 3.6, -0.06), v(0.28, 3.6, -0.06), v(-0.34, 4.0, -0.02), v(0.34, 4.0, -0.02),
+            v(-0.25, 3.56, 0.4), v(0.25, 3.56, 0.4), v(-0.29, 4.04, 0.36), v(0.29, 4.04, 0.36),
+            v(0.0, 4.14, 0.1),
         ]);
-        s.block(UL::Dark, v(-0.12, 3.8, 0.45), v(0.06, 0.06, 0.045));
-        s.block(UL::Dark, v(0.12, 3.8, 0.45), v(0.06, 0.06, 0.045));
-        s.block(UL::Eye, v(0.12, 3.8, 0.5), v(0.025, 0.025, 0.012));
-        for k in [-1.0f32, 0.0, 1.0] {
-            s.spike(UL::Bone, v(k * 0.06, 3.55, 0.5), v(k * 0.07, 3.28, 0.6), v(0.025, 0.0, 0.0), v(0.0, 0.0, 0.025));
-        }
+        // Upper beak, curving down to a point, and a shorter lower mandible.
+        s.convex(UL::Bone, &[
+            v(-0.2, 3.98, 0.36), v(0.2, 3.98, 0.36), v(-0.19, 3.62, 0.38), v(0.19, 3.62, 0.38),
+            v(-0.05, 3.9, 1.0), v(0.05, 3.9, 1.0), v(0.0, 3.52, 1.18),
+        ]);
+        s.convex(UL::Bone, &[
+            v(-0.14, 3.6, 0.36), v(0.14, 3.6, 0.36), v(-0.12, 3.5, 0.38), v(0.12, 3.5, 0.38),
+            v(-0.03, 3.5, 0.86), v(0.03, 3.5, 0.86), v(0.0, 3.42, 0.84),
+        ]);
         for sx in [-1.0f32, 1.0] {
-            s.spike(UL::Bone, v(sx * 0.24, 3.78, 0.05), v(sx * 0.58, 3.7, -0.3), v(0.0, 0.05, 0.0), v(0.0, 0.0, 0.05));
+            // Hollow sockets with a brow ridge and a faint red eye deep inside.
+            s.block(UL::Dark, v(sx * 0.17, 3.84, 0.42), v(0.085, 0.11, 0.05));
+            s.block(UL::Bone, v(sx * 0.17, 3.98, 0.43), v(0.11, 0.03, 0.05));
+            s.block(UL::Eye, v(sx * 0.17, 3.82, 0.46), v(0.02, 0.02, 0.01));
+            s.spike(UL::Bone, v(sx * 0.3, 3.78, 0.0), v(sx * 0.6, 3.7, -0.36), v(0.0, 0.05, 0.0), v(0.0, 0.0, 0.05));
+        }
+        for k in [-1.0f32, 0.0, 1.0] {
+            s.spike(UL::Bone, v(k * 0.06, 3.5, 0.5), v(k * 0.07, 3.26, 0.58), v(0.025, 0.0, 0.0), v(0.0, 0.0, 0.025));
         }
     });
     for (si, sx) in [(0usize, -1.0f32), (1, 1.0)] {
@@ -538,7 +577,7 @@ fn sachiel() -> Rig {
             }
         });
     }
-    Rig { kind: UnitKind::Mass, parts: b.parts }
+    Rig { parts: b.parts }
 }
 
 // ------------------------------------------------------------ Shamshel
@@ -547,68 +586,78 @@ pub const SEGMENTS: usize = 8;
 pub const S_HEAD: usize = SEGMENTS;
 pub const S_WHIP_L: usize = SEGMENTS + 1; // 3 parts
 pub const S_WHIP_R: usize = SEGMENTS + 4; // 3 parts
-const SEG_H: f32 = 0.62;
-const SEG_REST: [f32; SEGMENTS] = [-0.12, -0.08, 0.0, 0.1, 0.16, 0.18, 0.12, 0.0];
+pub const S_LEG: usize = SEGMENTS + 7; // 6 legs: (segment pair, side) in order
+pub const S_PARTS: usize = S_LEG + 6;
+/// Overall size of the Splinter relative to its authored dimensions.
+pub const SPLINTER_SCALE: f32 = 1.2;
+/// Segments that carry a leg pair.
+const LEG_SEGS: [usize; 3] = [1, 3, 5];
+const SEG_L: f32 = 0.46;
+/// Body radius at the start of each segment (and the end of the last).
+const SEG_R: [f32; SEGMENTS + 1] = [0.24, 0.3, 0.38, 0.46, 0.52, 0.56, 0.56, 0.54, 0.48];
+const SEG_REST: [f32; SEGMENTS] = [0.04, 0.03, 0.02, 0.0, -0.02, -0.03, -0.03, -0.02];
 
+/// A low, wide, many-legged Angel: flat segmented body held a metre off the
+/// street on six legs, a fan-winged head with a core in its mouth, two whips.
 fn shamshel() -> Rig {
     let mut b = B::new();
     let mut parent: Option<usize> = None;
     for i in 0..SEGMENTS {
-        let t = i as f32 / (SEGMENTS - 1) as f32;
-        let r0 = 0.6 - 0.28 * t;
-        let r1 = 0.6 - 0.28 * (t + 1.0 / SEGMENTS as f32 * 0.8);
-        let offset = if i == 0 { v(0.0, 0.0, 0.0) } else { v(0.0, SEG_H, 0.0) };
+        let (r0, r1) = (SEG_R[i], SEG_R[i + 1]);
+        let offset = if i == 0 { v(0.0, 1.26, -2.1) } else { v(0.0, 0.0, SEG_L) };
         let idx = b.local("segment", parent, offset, rx(SEG_REST[i]), |s| {
-            let ring = |y: f32, r: f32| -> Vec<Vec3> {
+            // Flat, wide cross-section (x 1.4 r, y 0.75 r).
+            let ring = |z: f32, r: f32| -> Vec<Vec3> {
                 (0..8).map(|k| {
                     let a = k as f32 / 8.0 * std::f32::consts::TAU + 0.39;
-                    v(a.cos() * r * 1.15, y, a.sin() * r)
+                    v(a.cos() * r * 1.4, a.sin() * r * 0.75, z)
                 }).collect()
             };
             let mut pts = ring(0.0, r0);
-            pts.extend(ring(SEG_H, r1));
+            pts.extend(ring(SEG_L, r1));
             s.convex(UL::Hide, &pts);
-            // Chitin band at the joint, a dorsal spine and flank plates.
-            let mut band = ring(0.0, r0 + 0.07);
-            band.extend(ring(0.1, r0 + 0.05));
+            // Chitin band at the joint, a hooked dorsal spine and flank plates.
+            let mut band = ring(0.0, r0 + 0.05);
+            band.extend(ring(0.1, r0 + 0.04));
             s.convex(UL::Bone, &band);
-            if i % 2 == 0 {
-                s.spike(UL::Bone, v(0.0, 0.3, -r0 * 0.9), v(0.0, 0.5, -r0 - 0.4), v(0.07, 0.0, 0.0), v(0.0, 0.1, 0.0));
+            if i % 2 == 1 {
+                s.spike(UL::Bone, v(0.0, r0 * 0.7, 0.22), v(0.0, r0 * 0.7 + 0.38, -0.12), v(0.07, 0.0, 0.0), v(0.0, 0.0, 0.1));
             }
             for sx in [-1.0f32, 1.0] {
-                s.spike(UL::Bone, v(sx * r0 * 1.1, 0.32, 0.0), v(sx * (r0 + 0.32), 0.45, 0.0), v(0.0, 0.0, 0.07), v(0.0, 0.14, 0.0));
+                s.spike(UL::Bone, v(sx * r0 * 1.3, 0.05, 0.2), v(sx * (r0 * 1.3 + 0.3), 0.12, 0.08), v(0.0, 0.0, 0.07), v(0.0, 0.07, 0.0));
             }
         });
         parent = Some(idx);
     }
-    let head = b.local("head", parent, v(0.0, SEG_H, 0.0), rx(0.5), |s| {
+    let head = b.local("head", parent, v(0.0, 0.0, SEG_L), rx(0.08), |s| {
         s.convex(UL::Hide, &[
-            v(-0.42, 0.0, -0.36), v(0.42, 0.0, -0.36), v(-0.42, 0.0, 0.42), v(0.42, 0.0, 0.42),
-            v(-0.32, 0.4, -0.3), v(0.32, 0.4, -0.3), v(-0.32, 0.4, 0.32), v(0.32, 0.4, 0.32),
+            v(-0.5, -0.24, 0.0), v(0.5, -0.24, 0.0), v(-0.5, 0.3, 0.0), v(0.5, 0.3, 0.0),
+            v(-0.36, -0.2, 0.74), v(0.36, -0.2, 0.74), v(-0.34, 0.26, 0.7), v(0.34, 0.26, 0.7),
         ]);
         for sx in [-1.0f32, 1.0] {
-            // Broad wing with an upturned tip.
+            // Broad swept wing-fan, flat and low.
             s.convex(UL::Hide, &[
-                v(sx * 0.3, 0.05, -0.34), v(sx * 0.3, 0.05, 0.36), v(sx * 0.3, 0.38, -0.26), v(sx * 0.3, 0.38, 0.3),
-                v(sx * 1.6, 0.62, -0.12), v(sx * 1.85, 1.05, 0.08), v(sx * 1.6, 0.4, 0.22), v(sx * 1.7, 0.78, -0.06),
+                v(sx * 0.4, 0.0, 0.05), v(sx * 0.4, 0.3, 0.1), v(sx * 0.4, 0.0, 0.5),
+                v(sx * 1.7, 0.1, -0.5), v(sx * 1.9, 0.34, -0.7), v(sx * 1.3, 0.05, 0.28), v(sx * 1.6, 0.0, -0.1),
             ]);
-            s.spike(UL::Bone, v(sx * 0.9, 0.4, -0.3), v(sx * 1.0, 0.7, -0.75), v(0.06, 0.0, 0.0), v(0.0, 0.0, 0.06));
-            s.ball(UL::Bone, v(sx * 1.2, 0.2, 0.0), 0.12);
+            s.spike(UL::Bone, v(sx * 1.0, 0.18, -0.2), v(sx * 1.5, 0.5, -0.95), v(0.0, 0.05, 0.0), v(0.0, 0.0, 0.07));
+            s.ball(UL::Bone, v(sx * 0.62, 0.12, 0.2), 0.1);
         }
-        // Rib teeth along the jaw and the core held in the mouth.
+        // Rib teeth along the jaw, a visor slit and a crest spike.
         for k in -3..=3 {
-            let x = k as f32 * 0.13;
-            s.spike(UL::Bone, v(x, 0.05, 0.4), v(x, -0.42, 0.52), v(0.035, 0.0, 0.0), v(0.0, 0.0, 0.04));
+            let x = k as f32 * 0.1;
+            s.spike(UL::Bone, v(x, -0.18, 0.7), v(x, -0.5, 0.82), v(0.032, 0.0, 0.0), v(0.0, 0.0, 0.04));
         }
-        s.core(v(0.0, 0.14, 0.46), 0.2);
-        s.block(UL::Dark, v(0.0, 0.3, 0.4), v(0.32, 0.03, 0.02));
-        s.spike(UL::Bone, v(0.0, 0.36, 0.0), v(0.0, 0.72, -0.2), v(0.07, 0.0, 0.0), v(0.0, 0.0, 0.07));
+        s.block(UL::Dark, v(0.0, 0.16, 0.72), v(0.3, 0.025, 0.02));
+        s.block(UL::Eye, v(0.0, 0.16, 0.74), v(0.14, 0.01, 0.01));
+        s.spike(UL::Bone, v(0.0, 0.3, 0.1), v(0.0, 0.72, -0.35), v(0.07, 0.0, 0.0), v(0.0, 0.0, 0.08));
+        s.core(v(0.0, 0.02, 0.8), 0.27);
     });
     for sx in [-1.0f32, 1.0] {
         let mut wp = head;
         for j in 0..3 {
-            let off = if j == 0 { v(sx * 1.25, 0.2, 0.0) } else { v(0.0, -0.95, 0.0) };
-            let rest = if j == 0 { rz(sx * 0.55) } else { rx(0.12) };
+            let off = if j == 0 { v(sx * 0.7, 0.05, 0.3) } else { v(0.0, -0.95, 0.0) };
+            let rest = if j == 0 { rx(-1.35) * rz(sx * 0.35) } else { rx(0.15) };
             wp = b.local("whip", Some(wp), off, rest, |s| {
                 let w0 = 0.05 - 0.012 * j as f32;
                 s.limb(UL::Whip, v(0.0, 0.0, 0.0), v(0.0, -0.95, 0.0), w0, w0 - 0.012);
@@ -621,14 +670,32 @@ fn shamshel() -> Rig {
             });
         }
     }
-    Rig { kind: UnitKind::Splinter, parts: b.parts }
+    // Six splayed insect legs: thigh up and out, shin down to the street.
+    // The body pivot sits 1 m above the ground, so the claw tip is at -1.
+    for &seg in &LEG_SEGS {
+        let r = SEG_R[seg];
+        for sx in [-1.0f32, 1.0] {
+            let reach = 0.18 * seg as f32;
+            b.local("leg", Some(seg), v(sx * r * 1.25, -0.05, 0.22), Quat::IDENTITY, |s| {
+                let knee = v(sx * 0.75, 0.42 + reach * 0.0, 0.08);
+                let foot = v(sx * (1.35 + reach * 0.15), -0.96, 0.28);
+                s.ball(UL::Bone, Vec3::ZERO, 0.11);
+                s.limb(UL::Hide, Vec3::ZERO, knee, 0.1, 0.075);
+                s.ball(UL::Bone, knee, 0.095);
+                s.limb(UL::Hide, knee, foot, 0.07, 0.035);
+                s.spike(UL::Bone, knee + v(0.0, 0.05, 0.0), knee + v(sx * 0.05, 0.3, -0.12), v(0.0, 0.0, 0.05), v(0.05, 0.0, 0.0));
+                s.spike(UL::Bone, foot + v(0.0, 0.04, 0.0), foot + v(sx * 0.1, -0.06, 0.2), v(0.025, 0.0, 0.0), v(0.0, 0.02, 0.0));
+            });
+        }
+    }
+    Rig { parts: b.parts }
 }
 
 pub fn build(kind: UnitKind) -> Rig {
     match kind {
         UnitKind::Coil | UnitKind::Bastion => eva(kind),
         UnitKind::Mass => sachiel(),
-        UnitKind::Splinter => shamshel(),
+        UnitKind::Splinter => shamshel().scaled(SPLINTER_SCALE),
     }
 }
 
@@ -745,32 +812,41 @@ fn arthropod(a: &Anim, n: usize) -> Pose {
     let k = a.strike;
     for i in 0..SEGMENTS {
         let f = i as f32;
-        let sway = 0.06 * (a.t * 1.1 - f * 0.55).sin();
-        let lunge = 0.2 * bump(k - f * 0.03);
-        let rear = -0.09 * a.wind;
-        let rec = -0.16 * a.hit;
-        let walk = 0.05 * (a.walk * 0.5 - f * 0.7).sin() * a.moving;
-        rots[i] = rx(sway + lunge + rear + rec + walk + 0.2 * d) * rz(0.05 * (a.t * 0.8 + f * 0.7).sin());
+        // Slither sideways, rear the front up on the wind-up, dive on the strike.
+        let sway = 0.1 * (a.t * 1.1 - f * 0.55).sin() + 0.08 * (a.walk * 0.5 - f * 0.7).sin() * a.moving;
+        let lunge = 0.13 * bump(k - f * 0.03);
+        let rear = -0.1 * a.wind;
+        let rec = -0.12 * a.hit;
+        rots[i] = ry(sway) * rx(lunge + rear + rec + 0.03 * d) * rz(0.03 * (a.t * 0.8 + f * 0.7).sin());
     }
-    rots[S_HEAD] = rx(0.05 * (a.t * 1.7).sin() + 0.25 * bump(k) - 0.12 * a.wind - 0.2 * a.hit + 0.15 * d);
+    rots[S_HEAD] = rx(0.05 * (a.t * 1.7).sin() + 0.3 * bump(k) - 0.15 * a.wind - 0.2 * a.hit + 0.15 * d);
     for (side, base) in [(-1.0f32, S_WHIP_L), (1.0, S_WHIP_R)] {
         for j in 0..3 {
             let jf = j as f32;
-            let idle = 0.32 * (a.t * 1.9 + jf * 0.9 + side * 0.6).sin();
-            let lash = 1.1 * bump(k) * (1.0 - jf * 0.25);
+            let idle = 0.3 * (a.t * 1.9 + jf * 0.9 + side * 0.6).sin();
+            let lash = 1.0 * bump(k) * (1.0 - jf * 0.25);
             let cock = 0.7 * a.wind;
             let side_sw = 0.2 * (a.t * 1.3 + side + jf).sin();
             rots[base + j] = rx(idle * (1.0 - 0.7 * d) - lash + cock * if j == 0 { 1.0 } else { 0.4 }) * rz(side_sw * side);
         }
     }
-    Pose { dy: -0.25 * d - 0.04 * a.walk.sin().abs() * a.moving, pitch: 0.04 * a.lean * (1.0 - d), rots }
+    // Legs step in alternating tripods while moving, splay out on death.
+    for (li, leg) in (S_LEG..S_LEG + 6).enumerate() {
+        let side = if li % 2 == 0 { -1.0f32 } else { 1.0 };
+        let phase = a.walk + if (li / 2 + li % 2) % 2 == 0 { 0.0 } else { PI };
+        let swing = 0.38 * phase.sin() * a.moving;
+        let lift = 0.22 * phase.cos().max(0.0) * a.moving;
+        rots[leg] = rx(swing + 0.08 * a.wind - 0.1 * bump(k)) * rz(side * (lift + 0.8 * d));
+    }
+    let step = 0.04 * (a.walk).sin().abs() * a.moving;
+    Pose { dy: -0.3 * d - step - 0.06 * bump(k), pitch: 0.04 * a.lean * (1.0 - d), rots }
 }
 
 pub fn pose(kind: UnitKind, a: &Anim) -> Pose {
     match kind {
         UnitKind::Coil | UnitKind::Bastion => humanoid(a, false),
         UnitKind::Mass => humanoid(a, true),
-        UnitKind::Splinter => arthropod(a, SEGMENTS + 7),
+        UnitKind::Splinter => arthropod(a, S_PARTS),
     }
 }
 
@@ -846,5 +922,46 @@ mod tests {
             assert!(busy.rots.iter().zip(&rest.rots).any(|(a, b)| a.dot(*b) < 0.999), "{kind:?} animates");
             assert!(busy.dy.is_finite());
         }
+    }
+
+    /// Rest-pose bounding box of a rig in unit space (whips excluded).
+    fn rest_bounds(kind: UnitKind) -> (Vec3, Vec3) {
+        let rig = build(kind);
+        let mut world: Vec<glam::Mat4> = Vec::new();
+        let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for p in &rig.parts {
+            let local = glam::Mat4::from_translation(p.offset) * glam::Mat4::from_quat(p.rest);
+            let m = match p.parent {
+                Some(q) => world[q] * local,
+                None => local,
+            };
+            world.push(m);
+            for (l, mesh) in p.set.layers() {
+                if matches!(l, UL::Ink) || p.name == "whip" {
+                    continue;
+                }
+                for vtx in &mesh.verts {
+                    let w = m.transform_point3(vtx.pos);
+                    lo = lo.min(w);
+                    hi = hi.max(w);
+                }
+            }
+        }
+        (lo, hi)
+    }
+
+    #[test]
+    fn evas_are_tall_and_narrow_and_the_splinter_is_low_and_long() {
+        for kind in [UnitKind::Coil, UnitKind::Bastion] {
+            let (lo, hi) = rest_bounds(kind);
+            let width = hi.x - lo.x;
+            assert!(hi.y > 3.6, "{kind:?} too short: {}", hi.y);
+            assert!(width < 1.4, "{kind:?} too wide: {width}");
+            assert!(hi.y / width > 2.6, "{kind:?} not lanky: {}", hi.y / width);
+        }
+        let (lo, hi) = rest_bounds(UnitKind::Splinter);
+        assert!(hi.y < 3.4, "Splinter is a tall totem: {}", hi.y);
+        assert!(hi.z - lo.z > 4.5, "Splinter is not long: {}", hi.z - lo.z);
+        assert!(lo.y > -0.3 && lo.y < 0.4, "legs should stand on the street: {}", lo.y);
     }
 }

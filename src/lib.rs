@@ -698,7 +698,6 @@ impl Game {
                         });
                         let total = if absorbed {
                             self.arena.play_attack_ex(
-                                &mut self.engine,
                                 attacker_id,
                                 to - from,
                                 profile,
@@ -708,7 +707,6 @@ impl Game {
                             )
                         } else {
                             self.arena.play_attack(
-                                &mut self.engine,
                                 attacker_id,
                                 to - from,
                                 profile,
@@ -945,7 +943,6 @@ impl Game {
                         if let (Some(f), Some(t)) = (from, to) {
                             let total = if absorbed {
                                 self.arena.play_attack_ex(
-                                    &mut self.engine,
                                     attacker,
                                     t - f,
                                     profile,
@@ -955,7 +952,6 @@ impl Game {
                                 )
                             } else {
                                 self.arena.play_attack(
-                                    &mut self.engine,
                                     attacker,
                                     t - f,
                                     profile,

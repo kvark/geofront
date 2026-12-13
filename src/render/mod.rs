@@ -347,20 +347,18 @@ impl Arena {
     /// Returns total presentation seconds (telegraph + strike) for timers.
     pub fn play_attack(
         &mut self,
-        engine: &mut blade_engine::Engine,
         id: u32,
         toward: Vec3,
         profile: AttackAnim,
         hit_target: Option<u32>,
     ) -> f32 {
-        self.play_attack_ex(engine, id, toward, profile, hit_target, false, false)
+        self.play_attack_ex(id, toward, profile, hit_target, false, false)
     }
 
     /// Like [`play_attack`], but when `at_field` the deferred contact is a cyan
     /// deflect (and optional shatter) instead of a Hit reaction + sodium punch.
     pub fn play_attack_ex(
         &mut self,
-        engine: &mut blade_engine::Engine,
         id: u32,
         toward: Vec3,
         profile: AttackAnim,
@@ -390,7 +388,7 @@ impl Arena {
             v.punch_anim_speed = profile.anim_speed;
             v.hit = 0.0;
             // Wind-up holds Idle (lean is positional); Punch starts when telegraph ends.
-            set_clip(engine, v, MechClip::Idle, true);
+            set_clip(v, MechClip::Idle);
         }
         if let Some(tid) = hit_target {
             self.pending_hits.push(PendingHit {
@@ -408,7 +406,6 @@ impl Arena {
 
     pub fn play_hit(
         &mut self,
-        engine: &mut blade_engine::Engine,
         id: u32,
         duration: f32,
         dir: Vec3,
@@ -422,7 +419,7 @@ impl Arena {
             if dir.length_squared() > 1e-4 {
                 v.hit_dir = dir.normalize();
             }
-            set_clip(engine, v, MechClip::Hit, false);
+            set_clip(v, MechClip::Hit);
         }
     }
 
@@ -740,7 +737,7 @@ impl Arena {
             if at_field {
                 self.spawn_at_field_fx(tid, shattered);
             } else {
-                self.play_hit(engine, tid, dur, dir);
+                self.play_hit(tid, dur, dir);
                 self.spawn_impact(tid, dir, kind);
             }
         }
@@ -814,13 +811,7 @@ impl Arena {
                 vis.telegraph = (vis.telegraph - dt).max(0.0);
                 if vis.telegraph <= 0.0 && !vis.death_locked {
                     vis.punch = vis.punch_duration;
-                    set_clip_with_speed(
-                        engine,
-                        vis,
-                        MechClip::Punch,
-                        false,
-                        vis.punch_anim_speed,
-                    );
+                    set_clip(vis, MechClip::Punch);
                 }
             } else if vis.punch > 0.0 {
                 vis.punch = (vis.punch - dt).max(0.0);
@@ -851,8 +842,6 @@ impl Arena {
                 Vec3::ZERO
             };
             let pos = vis.pos + vis.punch_dir * lean + knock;
-            let q = Quat::from_rotation_y(vis.yaw);
-            let _ = q;
             vis.t += dt;
             let walking = if mech.destroyed { 0.0 } else { (vis.speed / (WALK_SPEED * 0.55)).min(1.0) };
             vis.moving += (walking - vis.moving) * (1.0 - (-14.0 * dt).exp());
@@ -923,12 +912,12 @@ impl Arena {
                     vis.telegraph = 0.0;
                     vis.punch = 0.0;
                     vis.hit = 0.0;
-                    set_clip_with_speed(engine, vis, MechClip::Death, false, 0.95);
+                    set_clip(vis, MechClip::Death);
                 } else {
                     vis.death_age += dt;
                     // Freeze on the fallen pose so the clip cannot restart or idle-pop.
                     if !vis.death_frozen && vis.death_age >= 1.15 {
-                        freeze_clip(engine, vis);
+                        freeze_clip(vis);
                         vis.death_frozen = true;
                     }
                 }
@@ -949,12 +938,7 @@ impl Arena {
             if matches!(want, MechClip::Punch) {
                 // Punch already started with the right speed at telegraph end.
             } else {
-                set_clip(
-                    engine,
-                    vis,
-                    want,
-                    matches!(want, MechClip::Idle | MechClip::Walk),
-                );
+                set_clip(vis, want);
             }
         }
 
@@ -1252,7 +1236,7 @@ fn draw_at_field_rings(
 pub fn angel_core_height(kind: Option<AlienKind>) -> f32 {
     // Matches the red core spheres in procgen/units.rs (rest pose).
     match kind {
-        Some(AlienKind::Splinter) => 4.58,
+        Some(AlienKind::Splinter) => 1.56,
         Some(AlienKind::Mass) => 2.66,
         None => 2.3,
     }
@@ -1261,7 +1245,7 @@ pub fn angel_core_height(kind: Option<AlienKind>) -> f32 {
 /// Mid-body height for hit sparks and strike flashes.
 fn chest_height(kind: Option<AlienKind>) -> f32 {
     match kind {
-        Some(AlienKind::Splinter) => 3.2,
+        Some(AlienKind::Splinter) => 1.5,
         Some(AlienKind::Mass) => 2.4,
         None => 2.3,
     }
@@ -1270,7 +1254,7 @@ fn chest_height(kind: Option<AlienKind>) -> f32 {
 /// How far in front of the root the core / chest sits (unit-local +Z).
 fn angel_core_forward(kind: Option<AlienKind>) -> f32 {
     match kind {
-        Some(AlienKind::Splinter) => 0.65,
+        Some(AlienKind::Splinter) => 2.8,
         Some(AlienKind::Mass) => 0.78,
         None => 0.3,
     }
@@ -1566,36 +1550,17 @@ fn mech_tint(mech: &Mech, pulse: f32) -> [f32; 4] {
     }
 }
 
-fn set_clip(
-    engine: &mut blade_engine::Engine,
-    vis: &mut MechVisual,
-    clip: MechClip,
-    looping: bool,
-) {
-    let speed = if matches!(clip, MechClip::Punch | MechClip::Hit | MechClip::Death) {
-        1.15
-    } else {
-        1.0
-    };
-    set_clip_with_speed(engine, vis, clip, looping, speed);
-}
-
-fn set_clip_with_speed(
-    _engine: &mut blade_engine::Engine,
-    vis: &mut MechVisual,
-    clip: MechClip,
-    _looping: bool,
-    _speed: f32,
-) {
+/// Record the visual state-machine clip. The pose itself is computed from
+/// the timers every frame; the clip is only bookkeeping (the rigs have no
+/// skinned clips).
+fn set_clip(vis: &mut MechVisual, clip: MechClip) {
     if vis.death_locked && clip != MechClip::Death {
         return;
     }
-    // The pose is computed from the timers every frame; the clip is only
-    // bookkeeping for the state machine (the rig has no skinned clips).
     vis.clip = clip;
 }
 
-fn freeze_clip(_engine: &mut blade_engine::Engine, vis: &mut MechVisual) {
+fn freeze_clip(vis: &mut MechVisual) {
     vis.clip = MechClip::Death;
 }
 
@@ -1674,6 +1639,7 @@ fn frame_camera(eye: Vec3, focus: Vec3, fov_y: f32) -> blade_engine::FrameCamera
 /// Low hero camera. When `impact_t` is > 0 (seconds remaining),
 /// pull into a tighter, more dramatic impact framing. `punch_t` is a
 /// short extra kick at the moment the strike lands.
+#[cfg(test)]
 pub fn combat_camera(
     mission: &Mission,
     selected_player: u32,
@@ -1917,8 +1883,8 @@ pub fn combat_rig(
     // stays in front of the camera. Punch is a sharp FOV/dolly jolt.
     let dist = (10.4 + radius * 0.24 - k * 1.6 - punch * 0.7).clamp(9.0, 13.6);
     let jolt = (punch_t * 53.0).sin() * punch * 0.24;
-    let side_off = 0.95 - k * 0.2 + jolt;
-    let height = 1.25 - k * 0.2 + punch * 0.08;
+    let side_off = 1.6 - k * 0.2 + jolt;
+    let height = 3.1 - k * 0.2 + punch * 0.08;
     let fov = 1.06 + k * 0.12 + punch * 0.10;
 
     // Keep the eye in the open street (pulled toward the units when the
@@ -2142,7 +2108,9 @@ mod tests {
 
     #[test]
     fn angel_core_heights_read_as_weak_points() {
-        assert!(angel_core_height(Some(AlienKind::Splinter)) > angel_core_height(Some(AlienKind::Mass)));
+        // Mass stands tall; Splinter is a low crawler with its core in the mouth.
+        assert!(angel_core_height(Some(AlienKind::Mass)) > angel_core_height(Some(AlienKind::Splinter)));
+        assert!(angel_core_height(Some(AlienKind::Splinter)) > 0.8);
         assert!(angel_core_height(Some(AlienKind::Mass)) > 0.8);
         assert!(angel_core_height(None) > 1.0);
     }
@@ -2162,9 +2130,9 @@ mod tests {
     #[test]
     fn cel_outline_skips_ground_tiles_only() {
         assert!(!wants_outline("models/roads/road-straight.glb"));
-        assert!(!wants_outline("models/roads/tile-low.glb"));
-        assert!(wants_outline("models/city/building-skyscraper-a.glb"));
-        assert!(wants_outline("models/geofront/relay-beacon.glb"));
+        assert!(!wants_outline("models/roads/road-crossing.glb"));
+        assert!(wants_outline("models/roads/light-square.glb"));
+        assert!(wants_outline("models/space/room-large.glb"));
         let v = with_outline(blade_engine::config::Visual {
             model: "m.glb".into(),
             scale: 0.4,
