@@ -567,6 +567,20 @@ fn raster_fs(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
     // Geofront cavern (space-sky flag): warm dust haze instead of dusk fog.
     let cavern = frame_params.ambient_color.w > 0.5;
     if (cavern) {
+        // Rock wall ring (radius 92 around z=10): sedimentary strata with a
+        // wobble, fine banding and grit so it is not a flat brown sheet.
+        let wp = input.world_pos;
+        let rr = length(wp.xz - vec2<f32>(0.0, 10.0));
+        if (rr > 86.0) {
+            let ang = atan2(wp.z - 10.0, wp.x);
+            let wob = sin(ang * 7.0) * 2.2 + sin(ang * 23.0 + 1.3) * 0.7;
+            let yb = wp.y + wob;
+            let band = 0.5 + 0.5 * sin(yb * 0.55) * sin(yb * 0.17 + 0.8);
+            let fine = fract(sin(floor(yb * 1.6) * 91.7) * 4375.85);
+            let grit = fract(sin(dot(floor(vec2<f32>(ang * 900.0, wp.y * 6.0)), vec2<f32>(12.99, 78.23))) * 43758.55);
+            let tone = mix(vec3<f32>(0.38, 0.3, 0.26), vec3<f32>(1.6, 1.25, 0.9), band);
+            color = color * tone * (0.82 + 0.3 * fine) * (0.9 + 0.2 * grit);
+        }
         color = mix(color, vec3<f32>(0.2, 0.078, 0.028), clamp(1.0 - exp(-max(dist - 20.0, 0.0) * 0.016), 0.0, 0.6));
     } else {
         color = mix(color, fog_col, fog_amt);

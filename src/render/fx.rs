@@ -424,6 +424,10 @@ impl Fx {
         self.burst(at, face, 8, 0, [0.9, 0.7, 0.3]);
     }
 
+    pub fn cross_active(&self) -> bool {
+        !self.blasts.is_empty()
+    }
+
     /// Point lights for the cross blast (fit in the 8-light budget).
     /// Seconds for the shader's window flicker (wrapped).
     pub fn clock(&self) -> f32 {

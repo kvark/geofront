@@ -382,7 +382,7 @@ impl Game {
         engine.set_raster_config(dusk_raster_config(initial_view_mode()));
 
         let egui_context = egui::Context::default();
-        egui_context.set_visuals(egui::Visuals::dark());
+        egui_context.set_visuals(hud::Magi::theme());
         let egui_state = egui_winit::State::new(
             egui_context,
             egui::ViewportId::ROOT,
@@ -815,7 +815,8 @@ impl Game {
                     render::CamView {
                         aspect: w / size.height.max(1) as f32,
                         hud_frac: (360.0 * self.window.scale_factor() as f32 / w).clamp(0.0, 0.5),
-                        push_in: self.magi.push_in(),
+                        // Pull back (negative) while an Angel cross stands.
+                        push_in: self.magi.push_in() - if self.arena.cross_active() { 1.0 } else { 0.0 },
                     }
                 },
                 dt,
