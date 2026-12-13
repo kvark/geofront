@@ -94,7 +94,7 @@ impl CutIn {
             return 0.0;
         }
         let u = self.t / self.dur;
-        let k = (u / 0.3).min(1.0).min((1.0 - u) / 0.35).clamp(0.0, 1.0);
+        let k = (u / 0.22).min(1.0).min((1.0 - u) / 0.2).clamp(0.0, 1.0);
         let k = k * k * (3.0 - 2.0 * k);
         if self.card.as_ref().is_some_and(|c| c.angel.is_some()) { 0.6 * k } else { k }
     }
@@ -132,14 +132,14 @@ impl CutIn {
         ];
         let (bg, line_a, line_b, accent) = if angel {
             (
-                Color32::from_rgba_premultiplied(26, 4, 22, 235),
+                Color32::from_rgba_premultiplied(26, 4, 22, 250),
                 Color32::from_rgb(200, 40, 90),
                 Color32::from_rgb(150, 60, 220),
                 RED,
             )
         } else {
             (
-                Color32::from_rgba_premultiplied(4, 12, 30, 235),
+                Color32::from_rgba_premultiplied(4, 12, 30, 250),
                 Color32::from_rgb(70, 200, 255),
                 Color32::from_rgb(255, 160, 40),
                 CYAN,

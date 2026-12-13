@@ -1929,11 +1929,11 @@ pub fn combat_rig(
     // The cut-in push moves the eye toward the focus (staying in the street)
     // and narrows the lens; the camera smoother eases it back.
     let push = view.push_in.clamp(0.0, 1.0);
-    let dist = (10.4 + radius * 0.28 - k * 1.6 - punch * 0.7).clamp(9.0, 14.2) - push * 2.2;
+    let dist = (10.4 + radius * 0.28 - k * 1.6 - punch * 0.7).clamp(9.0, 14.2) - push * 3.4;
     let jolt = (punch_t * 53.0).sin() * punch * 0.24;
     let side_off = 1.6 - k * 0.2 + jolt;
     let height = 3.1 - k * 0.2 + punch * 0.08;
-    let fov = 1.1 + k * 0.12 + punch * 0.10 - push * 0.14;
+    let fov = 1.1 + k * 0.12 + punch * 0.10 - push * 0.2;
 
     // Keep the eye in the open street (pulled toward the units when the
     // ideal spot would be inside a tower) and widen the lens to compensate.
