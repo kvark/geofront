@@ -79,6 +79,26 @@ pub enum CombatFx {
         target_id: u32,
         limb: LimbKind,
     },
+    /// What a strike did (damage numbers / result card). There is no miss
+    /// roll: an AT Field absorb is the "blocked" outcome.
+    Result {
+        attacker_id: u32,
+        target_id: u32,
+        limb: LimbKind,
+        dmg: u32,
+        absorbed: bool,
+        field_broke: bool,
+        crit: bool,
+        core: bool,
+        destroyed: bool,
+        /// Hit limb's health before / after, percent.
+        limb_before: u8,
+        limb_after: u8,
+        /// Pilot sync before / after, percent (the target's pilot if it has
+        /// one, else the attacker's).
+        sync_before: u8,
+        sync_after: u8,
+    },
 }
 
 #[derive(Debug)]
@@ -306,6 +326,7 @@ impl Mission {
                     .map(|t| t.alien.is_some())
                     .unwrap_or(false);
                 let mut sync_tag = String::new();
+                let mut crit_hit = false;
                 let mut core_strike = false;
                 let mut core_pilot_name = String::new();
                 if matches!(team, Team::Player) {
@@ -317,6 +338,7 @@ impl Mission {
                             let roll = Self::sync_roll(self.turn, attacker_id);
                             let crit = crit_chance > 0.0 && roll < crit_chance;
                             if crit {
+                                crit_hit = true;
                                 dmg *= SYNC_CRIT_MULT;
                             }
                             let mut core_mult = 1.0;
@@ -358,6 +380,16 @@ impl Mission {
                     target_id,
                     limb,
                 });
+                let sync_pilot = self
+                    .mech(target_id)
+                    .and_then(|m| m.pilot_id)
+                    .or(pilot_id);
+                let sync_pct = |m: &Self| {
+                    sync_pilot
+                        .and_then(|id| m.pilot(id))
+                        .map_or(0, |p| (p.sync * 100.0).round().clamp(0.0, 100.0) as u8)
+                };
+                let sync_before = sync_pct(self);
                 let target = self.mech_mut(target_id).ok_or("Unknown target")?;
                 let before_limb = target.limb_ratio(limb);
                 let before_near = target.is_near_death();
@@ -432,6 +464,24 @@ impl Mission {
                         self.maybe_core_flash_target(attacker_id, target_id);
                     }
                 }
+                let limb_after = self
+                    .mech(target_id)
+                    .map_or(0, |m| (m.limb_ratio(limb) * 100.0).round() as u8);
+                self.pending_fx.push(CombatFx::Result {
+                    attacker_id,
+                    target_id,
+                    limb,
+                    dmg: if absorbed { 0 } else { dmg.round() as u32 },
+                    absorbed,
+                    field_broke: absorbed && remaining_field == 0,
+                    crit: crit_hit && !absorbed,
+                    core: core_strike && !absorbed,
+                    destroyed: destroyed_t,
+                    limb_before: (before_limb * 100.0).round() as u8,
+                    limb_after,
+                    sync_before,
+                    sync_after: sync_pct(self),
+                });
             }
             Action::Wait { unit_id } => {
                 let team = self.team_of(unit_id).ok_or("Unknown unit")?;
@@ -1149,6 +1199,25 @@ mod tests {
             "queue: {:?}",
             m.enemy_queue
         );
+    }
+
+    #[test]
+    fn strike_reports_a_result() {
+        let mut m = Mission::new_skirmish();
+        m.phase = TurnPhase::Enemy;
+        m.mech_mut(10).unwrap().position = IVec2::new(3, 3);
+        m.apply_action(Action::Attack { attacker_id: 10, target_id: 0, limb: LimbKind::Torso }).unwrap();
+        let fx = m.take_fx();
+        let strike = fx.iter().position(|f| matches!(f, CombatFx::Strike { .. }));
+        let result = fx.iter().position(|f| matches!(f, CombatFx::Result { .. }));
+        assert!(strike < result && result.is_some(), "{fx:?}");
+        // Coil's single AT Field charge absorbs and breaks: no damage.
+        match fx[result.unwrap()] {
+            CombatFx::Result { dmg, absorbed, field_broke, .. } => {
+                assert!(absorbed && field_broke && dmg == 0);
+            }
+            _ => unreachable!(),
+        }
     }
 
     #[test]

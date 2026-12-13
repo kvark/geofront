@@ -1074,6 +1074,9 @@ impl Game {
                 CombatFx::CoreCrack { target_id } => {
                     self.arena.spawn_core_crack(target_id);
                 }
+                r @ CombatFx::Result { .. } => {
+                    self.magi.result(&self.mission, r);
+                }
                 CombatFx::Strike { attacker_id, target_id, limb } => {
                     self.magi.strike(&self.mission, attacker_id, target_id, limb);
                 }

@@ -12,6 +12,8 @@ use egui::{epaint, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Vec2};
 /// Length of a cut-in; the attack window is never shorter than ~1 s.
 const PLAYER_SECS: f32 = 1.05;
 const ANGEL_SECS: f32 = 0.85;
+/// Cut-in on a killing blow (before the cross rises).
+const LETHAL_SECS: f32 = 0.5;
 /// Slide in / out time.
 const SLIDE: f32 = 0.16;
 
@@ -29,11 +31,14 @@ pub struct CutIn {
     t: f32,
     dur: f32,
     card: Option<Card>,
+    /// The strike kills its target: a short cut-in and no camera push, so
+    /// the light cross reads cleanly.
+    lethal: bool,
 }
 
 impl CutIn {
     pub fn new() -> Self {
-        Self { clock: 0.0, t: 0.0, dur: 0.0, card: None }
+        Self { clock: 0.0, t: 0.0, dur: 0.0, card: None, lethal: false }
     }
 
     /// Start a cut-in for "attacker strikes target at limb".
@@ -83,20 +88,32 @@ impl CutIn {
                 }
             }
         };
-        self.dur = if card.angel.is_some() { ANGEL_SECS } else { PLAYER_SECS };
+        self.lethal = t.destroyed;
+        self.dur = if self.lethal {
+            LETHAL_SECS
+        } else if card.angel.is_some() {
+            ANGEL_SECS
+        } else {
+            PLAYER_SECS
+        };
         self.t = 0.0;
         self.card = Some(card);
     }
 
     /// 0..1 envelope for the 3D camera push-in while a cut-in runs.
     pub fn push_in(&self) -> f32 {
-        if self.card.is_none() {
+        if self.card.is_none() || self.lethal {
             return 0.0;
         }
         let u = self.t / self.dur;
         let k = (u / 0.22).min(1.0).min((1.0 - u) / 0.2).clamp(0.0, 1.0);
         let k = k * k * (3.0 - 2.0 * k);
         if self.card.as_ref().is_some_and(|c| c.angel.is_some()) { 0.6 * k } else { k }
+    }
+
+    /// Seconds until the running cut-in is gone.
+    pub fn remaining(&self) -> f32 {
+        if self.card.is_some() { (self.dur - self.t).max(0.0) } else { 0.0 }
     }
 
     pub fn tick(&mut self, dt: f32) {
@@ -190,9 +207,9 @@ impl CutIn {
         let tx = if angel { view.min.x + 30.0 * s } else { pr.max.x + 18.0 * s } + shift * 0.85;
         let ty = cy - h * 0.2 + if angel { -0.0 } else { 0.0 };
         let size = (h * 0.34).clamp(34.0, 84.0);
-        slanted(p, Pos2::new(tx + 4.0 * s, ty + 4.0 * s), &card.title, size, Color32::from_rgb(0, 0, 0));
-        let tr = slanted(p, Pos2::new(tx, ty), &card.title, size, Color32::WHITE);
-        slanted(p, Pos2::new(tx, ty), &card.title, size, with_alpha(if angel { RED } else { AMBER }, 0.35));
+        slanted(p, Pos2::new(tx + 4.0 * s, ty + 4.0 * s), &card.title, size, Color32::from_rgb(0, 0, 0), Align2::LEFT_TOP);
+        let tr = slanted(p, Pos2::new(tx, ty), &card.title, size, Color32::WHITE, Align2::LEFT_TOP);
+        slanted(p, Pos2::new(tx, ty), &card.title, size, with_alpha(if angel { RED } else { AMBER }, 0.35), Align2::LEFT_TOP);
         p.text(
             Pos2::new(tr.min.x + 6.0 * s, tr.max.y + 2.0 * s),
             Align2::LEFT_TOP,
@@ -223,11 +240,12 @@ fn hash(x: f32) -> f32 {
 }
 
 /// Condensed, italic-slanted heavy text; returns its rect.
-fn slanted(p: &Painter, pos: Pos2, text: &str, size: f32, color: Color32) -> Rect {
+pub(super) fn slanted(p: &Painter, pos: Pos2, text: &str, size: f32, color: Color32, anchor: Align2) -> Rect {
     let galley = p.layout_no_wrap(text.to_owned(), FontId::proportional(size), color);
     let gs = galley.size();
     let sx = 0.7;
-    let rect = Rect::from_min_size(pos, Vec2::new(gs.x * sx + size * 0.1, gs.y));
+    let rect = anchor.anchor_size(pos, Vec2::new(gs.x * sx + size * 0.1, gs.y));
+    let pos = rect.min;
     let ctx = p.ctx();
     let tex = ctx.fonts(|f| f.font_image_size());
     let opts = ctx.tessellation_options(|o| *o);
@@ -306,11 +324,29 @@ fn pilot_portrait(p: &Painter, r: Rect, pilot_id: u32, name: &str, clock: f32, s
         dark,
         st(0.0, dark),
     ));
-    // Eyes: determined slashes with a glint.
+    // Eyes: white sclera, iris in the pilot's colour, pupil, glint, and a
+    // slanted brow for the determined SRW stare.
     for sx in [-1.0f32, 1.0] {
-        let e = head + Vec2::new(sx * hr * 0.42, hr * 0.08);
-        pp.line_segment([e + Vec2::new(-hr * 0.2, -sx * hr * 0.0 - hr * 0.06 * sx), e + Vec2::new(hr * 0.2, hr * 0.06 * sx)], st(2.5 * s, Color32::from_rgb(20, 20, 30)));
-        pp.circle_filled(e + Vec2::new(0.0, hr * 0.12), hr * 0.07, tint);
+        let e = head + Vec2::new(sx * hr * 0.42, hr * 0.1);
+        let (ew, eh) = (hr * 0.36, hr * 0.22);
+        pp.add(Shape::convex_polygon(
+            vec![
+                e + Vec2::new(-ew, -eh * 0.2 * sx),
+                e + Vec2::new(-ew * 0.4, -eh),
+                e + Vec2::new(ew, -eh * 0.6 + eh * 0.3 * sx),
+                e + Vec2::new(ew * 0.8, eh * 0.7),
+                e + Vec2::new(-ew * 0.6, eh * 0.8),
+            ],
+            Color32::from_rgb(250, 250, 252),
+            st(1.2 * s, Color32::from_rgb(30, 22, 30)),
+        ));
+        pp.circle_filled(e + Vec2::new(0.0, hr * 0.03), eh * 0.78, tint);
+        pp.circle_filled(e + Vec2::new(0.0, hr * 0.03), eh * 0.42, Color32::from_rgb(10, 10, 20));
+        pp.circle_filled(e + Vec2::new(-eh * 0.3, -eh * 0.28), eh * 0.2, Color32::WHITE);
+        pp.line_segment(
+            [e + Vec2::new(-ew * 1.1, -eh * 1.15 - sx * eh * 0.3), e + Vec2::new(ew * 1.1, -eh * 1.25 + sx * eh * 0.3)],
+            st(2.4 * s, dark),
+        );
     }
     // Neural clips (A10 connectors).
     for sx in [-1.0f32, 1.0] {
