@@ -21,6 +21,7 @@ path = "src/main.rs"
 # Pin to blade main that includes web-time CPU clocks for wasm (PR #424).
 blade-engine = { git = "https://github.com/kvark/blade", rev = "9e563d7b6251c07ab8f3c01fa1c50833fba895ee" }
 blade-graphics = { git = "https://github.com/kvark/blade", rev = "9e563d7b6251c07ab8f3c01fa1c50833fba895ee" }
+blade-asset = { git = "https://github.com/kvark/blade", rev = "9e563d7b6251c07ab8f3c01fa1c50833fba895ee" }
 blade-particle = { git = "https://github.com/kvark/blade", rev = "9e563d7b6251c07ab8f3c01fa1c50833fba895ee" }
 blade-render = { git = "https://github.com/kvark/blade", rev = "9e563d7b6251c07ab8f3c01fa1c50833fba895ee" }
 egui = "0.34"

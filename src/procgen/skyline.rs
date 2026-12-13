@@ -1,0 +1,954 @@
+//! Tokyo-3 skyline generator: armoured towers with ribbon windows and
+//! curtain glass, hydraulic pop-up towers in their sleeves, lattice power
+//! pylons with catenary cables, a far business district, a city-light plain
+//! and ridge silhouettes ringing the basin. Reference: the NGE Tokyo-3 dusk
+//! establishing shot and the Rebuild tower/wire frames (docs/DESIGN.md).
+//!
+//! Everything is deterministic: the same seed yields the same city.
+
+use glam::{Vec2, Vec3};
+
+use super::{Mesh, Rng, Surf};
+
+/// World units per tactical grid cell (render::CELL; a test pins them equal).
+pub const CELL: f32 = 2.0;
+const GRID: i32 = 8;
+/// Street-canyon rings around the 8x8 fight grid that get hero towers.
+const MARGIN: i32 = 4;
+
+/// One draw layer = one Blade geometry = one flat material.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    ConcreteWarm,
+    ConcreteCool,
+    ConcreteDark,
+    Glass,
+    Steel,
+    Beacon,
+    Amber,
+    Ink,
+    FarTower,
+    LightsWarm,
+    LightsCyan,
+    LightsRed,
+    Ground,
+    RidgeNear,
+    RidgeFar,
+}
+
+pub const LAYERS: [Layer; 15] = [
+    Layer::ConcreteWarm,
+    Layer::ConcreteCool,
+    Layer::ConcreteDark,
+    Layer::Glass,
+    Layer::Steel,
+    Layer::Beacon,
+    Layer::Amber,
+    Layer::Ink,
+    Layer::FarTower,
+    Layer::LightsWarm,
+    Layer::LightsCyan,
+    Layer::LightsRed,
+    Layer::Ground,
+    Layer::RidgeNear,
+    Layer::RidgeFar,
+];
+
+pub struct MatSpec {
+    pub color: [f32; 4],
+    pub metalness: f32,
+    pub roughness: f32,
+    pub emissive: [f32; 3],
+}
+
+impl Layer {
+    pub fn name(self) -> &'static str {
+        match self {
+            Layer::ConcreteWarm => "concrete-warm",
+            Layer::ConcreteCool => "concrete-cool",
+            Layer::ConcreteDark => "concrete-dark",
+            Layer::Glass => "glass",
+            Layer::Steel => "steel",
+            Layer::Beacon => "beacon",
+            Layer::Amber => "amber",
+            Layer::Ink => "ink",
+            Layer::FarTower => "far-tower",
+            Layer::LightsWarm => "lights-warm",
+            Layer::LightsCyan => "lights-cyan",
+            Layer::LightsRed => "lights-red",
+            Layer::Ground => "ground",
+            Layer::RidgeNear => "ridge-near",
+            Layer::RidgeFar => "ridge-far",
+        }
+    }
+
+    pub fn spec(self) -> MatSpec {
+        let m = |c: [f32; 3], metalness: f32, roughness: f32, emissive: [f32; 3]| MatSpec {
+            color: [c[0], c[1], c[2], 1.0],
+            metalness,
+            roughness,
+            emissive,
+        };
+        match self {
+            // Pale armoured concrete, three dusk-lit tones.
+            Layer::ConcreteWarm => m([0.86, 0.78, 0.70], 0.0, 0.9, [0.0; 3]),
+            Layer::ConcreteCool => m([0.74, 0.80, 0.88], 0.0, 0.9, [0.0; 3]),
+            Layer::ConcreteDark => m([0.34, 0.33, 0.38], 0.0, 0.9, [0.0; 3]),
+            Layer::Glass => m([0.10, 0.66, 0.82], 0.3, 0.3, [0.0; 3]),
+            Layer::Steel => m([0.17, 0.18, 0.22], 0.2, 0.7, [0.0; 3]),
+            Layer::Beacon => m([1.0, 1.0, 1.0], 0.0, 1.0, [9.0, 0.25, 0.15]),
+            Layer::Amber => m([1.0, 1.0, 1.0], 0.0, 1.0, [4.5, 1.6, 0.18]),
+            Layer::Ink => m([0.0, 0.0, 0.0], 0.0, 1.0, [0.0; 3]),
+            // Far silhouettes: dark violet body lifted by a flat haze glow.
+            Layer::FarTower => m([0.20, 0.17, 0.30], 0.0, 1.0, [0.45, 0.2, 0.4]),
+            Layer::LightsWarm => m([1.0, 1.0, 1.0], 0.0, 1.0, [3.4, 1.7, 0.45]),
+            Layer::LightsCyan => m([1.0, 1.0, 1.0], 0.0, 1.0, [0.5, 2.4, 3.0]),
+            Layer::LightsRed => m([1.0, 1.0, 1.0], 0.0, 1.0, [3.8, 0.35, 0.3]),
+            Layer::Ground => m([0.05, 0.04, 0.07], 0.0, 1.0, [0.05, 0.02, 0.06]),
+            Layer::RidgeNear => m([0.16, 0.08, 0.20], 0.0, 1.0, [0.85, 0.26, 0.40]),
+            Layer::RidgeFar => m([0.30, 0.12, 0.30], 0.0, 1.0, [1.7, 0.55, 0.62]),
+        }
+    }
+
+    fn index(self) -> usize {
+        LAYERS.iter().position(|&l| l == self).unwrap_or(0)
+    }
+}
+
+/// A set of meshes, one per [Layer].
+#[derive(Clone, Debug)]
+pub struct LayerSet {
+    meshes: Vec<Mesh>,
+}
+
+impl LayerSet {
+    pub fn new() -> Self {
+        Self { meshes: { let mut v = vec![Mesh::default(); LAYERS.len()]; v[Layer::Ink.index()].hull = true; v } }
+    }
+    pub fn m(&mut self, l: Layer) -> &mut Mesh {
+        &mut self.meshes[l.index()]
+    }
+    pub fn get(&self, l: Layer) -> &Mesh {
+        &self.meshes[l.index()]
+    }
+    /// Non-empty layers, in draw order.
+    pub fn layers(&self) -> impl Iterator<Item = (Layer, &Mesh)> {
+        LAYERS.iter().map(|&l| (l, self.get(l))).filter(|(_, m)| !m.is_empty())
+    }
+    pub fn triangle_count(&self) -> usize {
+        self.meshes.iter().map(Mesh::triangle_count).sum()
+    }
+}
+
+impl Default for LayerSet {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A pop-up tower instance: the body model slides in and out of its sleeve.
+#[derive(Clone, Copy, Debug)]
+pub struct PopupSpec {
+    pub variant: usize,
+    /// Footprint centre at street level.
+    pub pos: Vec3,
+    pub height: f32,
+    /// Lowest raised fraction of the cycle (0 = fully retracted).
+    pub lo: f32,
+    pub phase: f32,
+    pub period: f32,
+}
+
+impl PopupSpec {
+    /// Raised fraction at time t seconds: smooth ease between lo and 1 with
+    /// a dwell at both ends (smoothstep of a triangle wave).
+    pub fn extension(&self, t: f32) -> f32 {
+        let x = (t / self.period + self.phase).rem_euclid(1.0);
+        let tri = 1.0 - (2.0 * x - 1.0).abs();
+        let s = (tri * 1.6 - 0.3).clamp(0.0, 1.0);
+        let eased = s * s * (3.0 - 2.0 * s);
+        self.lo + (1.0 - self.lo) * eased
+    }
+
+    /// World Y of the body's base when raised by 'e'.
+    pub fn base_y(&self, e: f32) -> f32 {
+        -self.height * (1.0 - e)
+    }
+}
+
+pub struct Skyline {
+    pub city: LayerSet,
+    pub popup_models: Vec<LayerSet>,
+    pub popups: Vec<PopupSpec>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Style {
+    Slab,
+    Stepped,
+    Twin,
+    Braced,
+    Notch,
+    Block,
+}
+
+fn pick_palette(rng: &mut Rng) -> Layer {
+    let r = rng.f();
+    if r < 0.45 {
+        Layer::ConcreteWarm
+    } else if r < 0.88 {
+        Layer::ConcreteCool
+    } else {
+        Layer::ConcreteDark
+    }
+}
+
+fn pick_style(rng: &mut Rng, h: f32) -> Style {
+    if h < 7.5 {
+        return Style::Block;
+    }
+    let r = rng.f();
+    if h > 26.0 {
+        if r < 0.3 { Style::Twin } else if r < 0.6 { Style::Notch } else if r < 0.8 { Style::Braced } else { Style::Slab }
+    } else if r < 0.28 {
+        Style::Slab
+    } else if r < 0.5 {
+        Style::Stepped
+    } else if r < 0.72 {
+        Style::Braced
+    } else {
+        Style::Notch
+    }
+}
+
+/// Footprint rectangle (min xz, max xz) on the ground.
+#[derive(Clone, Copy, Debug)]
+struct Lot {
+    x0: f32,
+    z0: f32,
+    x1: f32,
+    z1: f32,
+}
+
+impl Lot {
+    fn cx(&self) -> f32 {
+        (self.x0 + self.x1) * 0.5
+    }
+    fn cz(&self) -> f32 {
+        (self.z0 + self.z1) * 0.5
+    }
+    fn w(&self) -> f32 {
+        self.x1 - self.x0
+    }
+    fn d(&self) -> f32 {
+        self.z1 - self.z0
+    }
+}
+
+/// Roof clutter: mechanical penthouse, water tank, antenna with a red
+/// aircraft beacon. Gives each skyline silhouette its small-scale rhythm.
+fn crown(set: &mut LayerSet, rng: &mut Rng, lot: Lot, y: f32, beacon_chance: f32) {
+    let (cx, cz) = (lot.cx(), lot.cz());
+    let (w, d) = (lot.w(), lot.d());
+    let box_w = w * rng.range(0.22, 0.4);
+    let box_d = d * rng.range(0.22, 0.4);
+    let ox = rng.range(-0.25, 0.25) * w;
+    let oz = rng.range(-0.25, 0.25) * d;
+    let bh = rng.range(0.5, 1.3);
+    let min = Vec3::new(cx + ox - box_w * 0.5, y, cz + oz - box_d * 0.5);
+    set.m(Layer::ConcreteDark).cuboid(min, min + Vec3::new(box_w, bh, box_d), Surf::Plain, 0.5);
+    if rng.chance(0.4) {
+        let p = Vec3::new(cx - ox * 1.2, y, cz - oz * 1.2);
+        set.m(Layer::Steel).cylinder(p, w.min(d) * 0.12, rng.range(0.5, 0.9), 8, Surf::Plain, 0.5);
+    }
+    if rng.chance(0.7) {
+        let base = Vec3::new(cx + ox * 0.5, y + bh, cz + oz * 0.5);
+        let mast = rng.range(1.5, 4.5);
+        set.m(Layer::Steel).beam(base, base + Vec3::Y * mast, 0.035, Surf::Plain);
+        if rng.chance(beacon_chance) {
+            let tip = base + Vec3::Y * mast;
+            set.m(Layer::Beacon).cuboid(tip - Vec3::splat(0.07), tip + Vec3::splat(0.07), Surf::Lamp, 0.5);
+        }
+    }
+}
+
+/// Vertical glass curtain on one face of a shaft: Tokyo-3's cyan monolith
+/// panels, inset from the edges so the concrete frames them.
+fn glass_face(set: &mut LayerSet, min: Vec3, max: Vec3, face: u8, inset: f32, seed: f32) {
+    let t = 0.05;
+    let (y0, y1) = (min.y + 0.5, max.y - 0.3);
+    if y1 <= y0 + 0.5 {
+        return;
+    }
+    let g = set.m(Layer::Glass);
+    match face {
+        0 => g.cuboid_faces(Vec3::new(max.x, y0, min.z + inset), Vec3::new(max.x + t, y1, max.z - inset), Surf::Glass, seed, false, false),
+        1 => g.cuboid_faces(Vec3::new(min.x - t, y0, min.z + inset), Vec3::new(min.x, y1, max.z - inset), Surf::Glass, seed, false, false),
+        2 => g.cuboid_faces(Vec3::new(min.x + inset, y0, max.z), Vec3::new(max.x - inset, y1, max.z + t), Surf::Glass, seed, false, false),
+        _ => g.cuboid_faces(Vec3::new(min.x + inset, y0, min.z - t), Vec3::new(max.x - inset, y1, min.z), Surf::Glass, seed, false, false),
+    }
+}
+
+/// Add one concrete shaft (with ink hull) to the set. Returns nothing; the
+/// shaft sits on 'y0' and tops out at 'y1'.
+fn shaft(set: &mut LayerSet, pal: Layer, lot: Lot, y0: f32, y1: f32, cut: f32, seed: f32) {
+    let mut mass = Mesh::default();
+    mass.chamfered(Vec3::new(lot.x0, y0, lot.z0), Vec3::new(lot.x1, y1, lot.z1), cut, Surf::Concrete, seed);
+    let hull = mass.to_hull();
+    set.m(pal).append(&mass);
+    set.m(Layer::Ink).append(&hull);
+}
+
+/// Pilasters: thin full-height piers proud of a face, marking floor modules.
+fn fins(set: &mut LayerSet, rng: &mut Rng, lot: Lot, y0: f32, y1: f32, pal: Layer) {
+    let n = 3 + (rng.next_u32() % 3) as i32;
+    let on_x = rng.chance(0.5);
+    for i in 0..n {
+        let f = (i as f32 + 0.5) / n as f32;
+        if on_x {
+            let x = lot.x0 + lot.w() * (0.15 + 0.7 * f);
+            set.m(pal).cuboid_faces(Vec3::new(x - 0.04, y0, lot.z1), Vec3::new(x + 0.04, y1, lot.z1 + 0.09), Surf::Plain, 0.5, true, false);
+        } else {
+            let z = lot.z0 + lot.d() * (0.15 + 0.7 * f);
+            set.m(pal).cuboid_faces(Vec3::new(lot.x1, y0, z - 0.04), Vec3::new(lot.x1 + 0.09, y1, z + 0.04), Surf::Plain, 0.5, true, false);
+        }
+    }
+}
+
+/// One hero tower. 'h' is the roof height above street level.
+fn tower(set: &mut LayerSet, rng: &mut Rng, lot: Lot, h: f32, style: Style) {
+    let pal = pick_palette(rng);
+    let seed = rng.f();
+    let plinth = (h * 0.12).clamp(0.9, 2.2);
+    // Armoured plinth: dark, slightly wider than the shaft.
+    let pl = Lot { x0: lot.x0 - 0.04, z0: lot.z0 - 0.04, x1: lot.x1 + 0.04, z1: lot.z1 + 0.04 };
+    shaft(set, Layer::ConcreteDark, pl, 0.0, plinth, 0.08, seed);
+    let body = Lot { x0: lot.x0 + 0.02, z0: lot.z0 + 0.02, x1: lot.x1 - 0.02, z1: lot.z1 - 0.02 };
+    let (min, max) = (Vec3::new(body.x0, plinth, body.z0), Vec3::new(body.x1, h, body.z1));
+    match style {
+        Style::Block => {
+            shaft(set, pal, body, plinth, h, 0.1, seed);
+            // Horizontal armour louvres across the east/west faces.
+            let rows = ((h - plinth) / 0.5) as i32;
+            for r in 0..rows.min(8) {
+                let y = plinth + 0.35 + r as f32 * 0.5;
+                set.m(Layer::Steel).cuboid_faces(Vec3::new(body.x0 + 0.2, y, body.z1), Vec3::new(body.x1 - 0.2, y + 0.12, body.z1 + 0.05), Surf::Plain, 0.5, true, false);
+            }
+            if rng.chance(0.6) {
+                let c = Vec3::new(body.x0 + rng.range(0.4, body.w() - 0.4), h, body.z0 + rng.range(0.4, body.d() - 0.4));
+                set.m(Layer::Steel).cylinder(c, 0.35, 0.18, 10, Surf::Plain, 0.5);
+                set.m(Layer::Steel).beam(c + Vec3::Y * 0.2, c + Vec3::new(0.3, 0.9, 0.1), 0.04, Surf::Plain);
+            }
+            // Amber hazard lamp strip on the plinth.
+            set.m(Layer::Amber).cuboid(Vec3::new(body.x0 + 0.2, 0.55, pl.z1), Vec3::new(body.x1 - 0.2, 0.65, pl.z1 + 0.03), Surf::Lamp, 0.5);
+            crown(set, rng, body, h, 0.2);
+        }
+        Style::Slab | Style::Notch | Style::Braced => {
+            shaft(set, pal, body, plinth, h, 0.16, seed);
+            fins(set, rng, body, plinth + 0.3, h - 0.2, pal);
+            let face = (rng.next_u32() % 4) as u8;
+            let inset = if style == Style::Notch { 0.14 } else { 0.3 };
+            glass_face(set, min, max, face, inset, seed);
+            if style == Style::Notch {
+                // Balcony nubs down the glass edge, the Rebuild "notched" tower.
+                let nubs = (((h - plinth) / 1.4) as i32).min(14);
+                for k in 0..nubs {
+                    let y = plinth + 0.8 + k as f32 * 1.4;
+                    let (a, b) = match face {
+                        0 => (Vec3::new(max.x, y, min.z + 0.02), Vec3::new(max.x + 0.16, y + 0.35, min.z + 0.26)),
+                        1 => (Vec3::new(min.x - 0.16, y, min.z + 0.02), Vec3::new(min.x, y + 0.35, min.z + 0.26)),
+                        2 => (Vec3::new(min.x + 0.02, y, max.z), Vec3::new(min.x + 0.26, y + 0.35, max.z + 0.16)),
+                        _ => (Vec3::new(min.x + 0.02, y, min.z - 0.16), Vec3::new(min.x + 0.26, y + 0.35, min.z)),
+                    };
+                    set.m(Layer::ConcreteDark).cuboid_faces(a, b, Surf::Plain, 0.5, true, false);
+                }
+            }
+            if style == Style::Braced {
+                // Diagonal X-bracing on one face, bay height ~2.4 m.
+                let bay = 2.4;
+                let n = ((h - plinth) / bay) as i32;
+                let (a0, a1, fixed, along_x) = if rng.chance(0.5) {
+                    (body.x0 + 0.12, body.x1 - 0.12, body.z0 - 0.045, true)
+                } else {
+                    (body.z0 + 0.12, body.z1 - 0.12, body.x0 - 0.045, false)
+                };
+                for k in 0..n.min(12) {
+                    let (ya, yb) = (plinth + k as f32 * bay, plinth + (k as f32 + 1.0) * bay);
+                    let p = |a: f32, y: f32| if along_x { Vec3::new(a, y, fixed) } else { Vec3::new(fixed, y, a) };
+                    set.m(Layer::Steel).beam(p(a0, ya), p(a1, yb), 0.05, Surf::Plain);
+                    set.m(Layer::Steel).beam(p(a1, ya), p(a0, yb), 0.05, Surf::Plain);
+                }
+            }
+            crown(set, rng, body, h, 0.45);
+        }
+        Style::Stepped => {
+            let tiers = 2 + (rng.next_u32() % 2) as i32;
+            let mut y = plinth;
+            let mut cur = body;
+            for t in 0..tiers {
+                let top = if t == tiers - 1 { h } else { y + (h - plinth) * (0.62 - 0.2 * t as f32) };
+                shaft(set, pal, cur, y, top, 0.14, seed + t as f32 * 0.07);
+                glass_face(set, Vec3::new(cur.x0, y, cur.z0), Vec3::new(cur.x1, top, cur.z1), (t as u8 + 1) % 4, 0.22, seed);
+                // Setback terrace rail.
+                set.m(Layer::Steel).cuboid(Vec3::new(cur.x0, top, cur.z0), Vec3::new(cur.x1, top + 0.12, cur.z1), Surf::Plain, 0.5);
+                y = top;
+                let (sx, sz) = (cur.w() * 0.2, cur.d() * 0.2);
+                cur = Lot { x0: cur.x0 + sx * 0.5, z0: cur.z0 + sz * 0.5, x1: cur.x1 - sx * 0.5, z1: cur.z1 - sz * 0.5 };
+            }
+            crown(set, rng, cur, h, 0.5);
+        }
+        Style::Twin => {
+            let long_x = body.w() >= body.d();
+            let (a, b) = if long_x {
+                let m = body.cx();
+                (Lot { x1: m - 0.12, ..body }, Lot { x0: m + 0.12, ..body })
+            } else {
+                let m = body.cz();
+                (Lot { z1: m - 0.12, ..body }, Lot { z0: m + 0.12, ..body })
+            };
+            let (ha, hb) = (h, h * rng.range(0.78, 0.92));
+            shaft(set, pal, a, plinth, ha, 0.1, seed);
+            shaft(set, pal, b, plinth, hb, 0.1, seed + 0.3);
+            glass_face(set, Vec3::new(a.x0, plinth, a.z0), Vec3::new(a.x1, ha, a.z1), if long_x { 2 } else { 0 }, 0.14, seed);
+            glass_face(set, Vec3::new(b.x0, plinth, b.z0), Vec3::new(b.x1, hb, b.z1), if long_x { 3 } else { 1 }, 0.14, seed);
+            // Sky bridge between the shafts.
+            let by = h * 0.62;
+            let (bmin, bmax) = if long_x {
+                (Vec3::new(a.x1, by, body.z0 + 0.1), Vec3::new(b.x0, by + 1.1, body.z1 - 0.1))
+            } else {
+                (Vec3::new(body.x0 + 0.1, by, a.z1), Vec3::new(body.x1 - 0.1, by + 1.1, b.z0))
+            };
+            set.m(Layer::Steel).cuboid(bmin, bmax, Surf::Plain, 0.5);
+            // Spires.
+            for (l, top) in [(a, ha), (b, hb)] {
+                let base = Vec3::new(l.cx(), top, l.cz());
+                let mast = rng.range(3.0, 6.5);
+                set.m(Layer::Steel).beam(base, base + Vec3::Y * mast, 0.04, Surf::Plain);
+                let tip = base + Vec3::Y * mast;
+                set.m(Layer::Beacon).cuboid(tip - Vec3::splat(0.08), tip + Vec3::splat(0.08), Surf::Lamp, 0.5);
+            }
+        }
+    }
+}
+
+fn east_factor(cx: i32) -> bool {
+    cx >= GRID
+}
+
+/// Hero canyon ring around the fight grid (same cells the Kenney pass used,
+/// street and gameplay grid untouched). East of the grid the towers stay
+/// low so the battle camera sees the sunset skyline over the street end.
+fn hero_ring(set: &mut LayerSet, rng: &mut Rng, reserved: &[(i32, i32)]) {
+    let mut taken = vec![false; ((GRID + 2 * MARGIN) * (GRID + 2 * MARGIN)) as usize];
+    let idx = |x: i32, z: i32| ((x + MARGIN) * (GRID + 2 * MARGIN) + (z + MARGIN)) as usize;
+    for x in -MARGIN..GRID + MARGIN {
+        for z in -MARGIN..GRID + MARGIN {
+            if !(x < 0 || z < 0 || x >= GRID || z >= GRID) || taken[idx(x, z)] {
+                continue;
+            }
+            // Pop-up sites own their cell; the east end keeps an open boulevard
+            // so the battle camera sees the pylons and the sunset down the street.
+            if reserved.contains(&(x, z)) || (x >= GRID && (2..=6).contains(&z)) {
+                continue;
+            }
+            let ring = (-x).max(x - (GRID - 1)).max((-z).max(z - (GRID - 1)));
+            let allowed = if x < 0 { (2..=4).contains(&ring) } else { (1..=4).contains(&ring) };
+            if !allowed {
+                continue;
+            }
+            // Merge with the next cell along z into a slab when it is free.
+            let mut span = 1;
+            if z + 1 < GRID + MARGIN && !taken[idx(x, z + 1)] && !reserved.contains(&(x, z + 1)) && !(x >= GRID && (2..=6).contains(&(z + 1))) && rng.chance(0.38) {
+                let ring2 = (-x).max(x - (GRID - 1)).max((-(z + 1)).max(z + 1 - (GRID - 1)));
+                let ok = if x < 0 { (2..=4).contains(&ring2) } else { (1..=4).contains(&ring2) };
+                if ok && (z + 1 < 0 || z + 1 >= GRID || x < 0 || x >= GRID) {
+                    span = 2;
+                }
+            }
+            for k in 0..span {
+                taken[idx(x, z + k)] = true;
+            }
+            let inset = rng.range(0.0, 0.2);
+            let lot = Lot {
+                x0: x as f32 * CELL - CELL * 0.5 + inset * 0.5,
+                z0: z as f32 * CELL - CELL * 0.5 + inset * 0.5,
+                x1: x as f32 * CELL + CELL * 0.5 - inset * 0.5,
+                z1: (z + span - 1) as f32 * CELL + CELL * 0.5 - inset * 0.5,
+            };
+            let h = if east_factor(x) {
+                match ring {
+                    1 => rng.range(3.2, 5.0),
+                    2 => rng.range(4.0, 6.5),
+                    3 => rng.range(5.0, 9.0),
+                    _ => rng.range(6.0, 11.0),
+                }
+            } else {
+                match ring {
+                    1 => rng.range(8.0, 14.0),
+                    2 => rng.range(11.0, 19.0),
+                    3 => rng.range(14.0, 25.0),
+                    _ => rng.range(19.0, 32.0),
+                }
+            };
+            let style = pick_style(rng, h);
+            tower(set, rng, lot, h, style);
+        }
+    }
+}
+
+/// Hazard-striped sleeve + guide posts + hydraulic rams around a pop-up
+/// tower footprint. Static: the body model slides inside it.
+fn sleeve(set: &mut LayerSet, c: Vec3, w: f32, d: f32) {
+    let g = 0.1;
+    let (ox, oz) = (w * 0.5 + g + 0.2, d * 0.5 + g + 0.2);
+    let (x0, x1, z0, z1) = (c.x - ox, c.x + ox, c.z - oz, c.z + oz);
+    let t = 0.2;
+    let (ya, yb) = (-0.6, 0.9);
+    let walls = [
+        (Vec3::new(x0, ya, z0), Vec3::new(x1, yb, z0 + t)),
+        (Vec3::new(x0, ya, z1 - t), Vec3::new(x1, yb, z1)),
+        (Vec3::new(x0, ya, z0 + t), Vec3::new(x0 + t, yb, z1 - t)),
+        (Vec3::new(x1 - t, ya, z0 + t), Vec3::new(x1, yb, z1 - t)),
+    ];
+    for (a, b) in walls {
+        set.m(Layer::ConcreteDark).cuboid_faces(a, b, Surf::Plain, 0.5, true, false);
+    }
+    // Hazard lamps on the rim: alternating amber blocks.
+    let n = 9;
+    for i in 0..n {
+        let f = (i as f32 + 0.5) / n as f32;
+        let (ax, az) = (x0 + (x1 - x0) * f, z0 + (z1 - z0) * f);
+        set.m(Layer::Amber).cuboid(Vec3::new(ax - 0.12, yb, z0), Vec3::new(ax + 0.12, yb + 0.05, z0 + t), Surf::Lamp, 0.5);
+        set.m(Layer::Amber).cuboid(Vec3::new(ax - 0.12, yb, z1 - t), Vec3::new(ax + 0.12, yb + 0.05, z1), Surf::Lamp, 0.5);
+        set.m(Layer::Amber).cuboid(Vec3::new(x0, yb, az - 0.12), Vec3::new(x0 + t, yb + 0.05, az + 0.12), Surf::Lamp, 0.5);
+        set.m(Layer::Amber).cuboid(Vec3::new(x1 - t, yb, az - 0.12), Vec3::new(x1, yb + 0.05, az + 0.12), Surf::Lamp, 0.5);
+    }
+    // Corner guide posts with brace rings and beacon caps.
+    let post = 0.14;
+    let ph = 5.0;
+    for (px, pz) in [(x0, z0), (x1 - post, z0), (x0, z1 - post), (x1 - post, z1 - post)] {
+        set.m(Layer::Steel).cuboid_faces(Vec3::new(px, yb, pz), Vec3::new(px + post, yb + ph, pz + post), Surf::Plain, 0.5, true, false);
+        set.m(Layer::Beacon).cuboid(Vec3::new(px + 0.02, yb + ph, pz + 0.02), Vec3::new(px + post - 0.02, yb + ph + 0.14, pz + post - 0.02), Surf::Lamp, 0.5);
+    }
+    for k in 1..=2 {
+        let y = yb + ph * k as f32 / 3.0;
+        set.m(Layer::Steel).cuboid(Vec3::new(x0, y, z0), Vec3::new(x1, y + 0.06, z0 + 0.06), Surf::Plain, 0.5);
+        set.m(Layer::Steel).cuboid(Vec3::new(x0, y, z1 - 0.06), Vec3::new(x1, y + 0.06, z1), Surf::Plain, 0.5);
+    }
+    // Hydraulic rams on the long sides: fat cylinder with a bright rod.
+    for &(rx, rz) in &[(c.x, z0 - 0.12), (c.x, z1 + 0.12)] {
+        set.m(Layer::Steel).cylinder(Vec3::new(rx, yb, rz), 0.11, 1.5, 10, Surf::Plain, 0.5);
+        set.m(Layer::ConcreteCool).cylinder(Vec3::new(rx, yb + 1.5, rz), 0.055, 2.4, 8, Surf::Plain, 0.5);
+    }
+}
+
+/// Body models for the pop-up towers (local origin = footprint centre,
+/// base at y = 0, so the instance Y is -height * (1 - extension)).
+fn popup_body(variant: usize, rng: &mut Rng) -> (LayerSet, f32, f32, f32) {
+    let mut set = LayerSet::new();
+    let (w, d) = (1.4, 1.4);
+    let h = [21.0, 27.0, 17.0, 24.0][variant % 4];
+    let lot = Lot { x0: -w * 0.5, z0: -d * 0.5, x1: w * 0.5, z1: d * 0.5 };
+    let style = [Style::Notch, Style::Braced, Style::Slab, Style::Twin][variant % 4];
+    tower(&mut set, rng, lot, h, style);
+    (set, w, d, h)
+}
+
+fn pylon_line(set: &mut LayerSet, a: Vec3, b: Vec3, count: usize, h: f32) {
+    let dir = (b - a).normalize_or_zero();
+    // Local +X (cross-arm axis) runs perpendicular to the line.
+    let side = Vec3::Y.cross(dir).normalize_or_zero();
+    let mut prev: Option<Vec<Vec3>> = None;
+    for i in 0..count {
+        let t = if count > 1 { i as f32 / (count - 1) as f32 } else { 0.0 };
+        let base = a.lerp(b, t);
+        let pts = pylon(set, base, side, dir, h);
+        if let Some(p) = prev {
+            for (pa, pb) in p.iter().zip(pts.iter()) {
+                catenary(set, *pa, *pb);
+            }
+        }
+        prev = Some(pts);
+    }
+}
+
+/// Lattice transmission tower. Returns the cable attach points (4 phase
+/// conductors on two cross-arms + the earth wire at the peak).
+fn pylon(set: &mut LayerSet, base: Vec3, side: Vec3, fwd: Vec3, h: f32) -> Vec<Vec3> {
+    let p = |x: f32, y: f32, z: f32| base + side * x + Vec3::Y * y + fwd * z;
+    let bw = h * 0.105;
+    let levels: [(f32, f32); 5] = [(0.0, bw), (0.22, bw * 0.72), (0.42, bw * 0.46), (0.60, bw * 0.31), (0.74, bw * 0.26)];
+    let th = 0.06;
+    let corner = |lv: (f32, f32), sx: f32, sz: f32| p(sx * lv.1, lv.0 * h, sz * lv.1);
+    let cs = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    let s = set.m(Layer::Steel);
+    for w in levels.windows(2) {
+        let (lo, hi) = (w[0], w[1]);
+        for (i, &(sx, sz)) in cs.iter().enumerate() {
+            let (nx, nz) = cs[(i + 1) % 4];
+            s.beam(corner(lo, sx, sz), corner(hi, sx, sz), th * 1.5, Surf::Plain);
+            s.beam(corner(hi, sx, sz), corner(hi, nx, nz), th, Surf::Plain);
+            s.beam(corner(lo, sx, sz), corner(hi, nx, nz), th, Surf::Plain);
+            s.beam(corner(lo, nx, nz), corner(hi, sx, sz), th, Surf::Plain);
+        }
+    }
+    s.beam(corner(levels[0], -1.0, -1.0), corner(levels[0], 1.0, -1.0), th, Surf::Plain);
+    s.beam(corner(levels[0], -1.0, 1.0), corner(levels[0], 1.0, 1.0), th, Surf::Plain);
+    // Neck above the last level, then two cross-arms and the peak.
+    let top = levels[4];
+    let mut pts = Vec::new();
+    for (ya, reach) in [(0.62, 0.30), (0.80, 0.22)] {
+        let y = ya * h;
+        let r = reach * h;
+        let hw = top.1;
+        for (i, &(sx, sz)) in cs.iter().enumerate() {
+            let (nx, nz) = cs[(i + 1) % 4];
+            s.beam(p(sx * hw, y, sz * hw), p(nx * hw, y, nz * hw), th, Surf::Plain);
+        }
+        for sgn in [-1.0f32, 1.0] {
+            let tip = p(sgn * r, y, 0.0);
+            s.beam(p(sgn * hw, y, 0.0), tip, th * 1.5, Surf::Plain);
+            s.beam(p(sgn * hw, y - 0.14 * h, 0.0), tip, th, Surf::Plain);
+            let drop = tip - Vec3::Y * 0.6;
+            s.beam(tip, drop, th * 0.8, Surf::Plain);
+            pts.push(drop);
+        }
+    }
+    for &(sx, sz) in &cs {
+        s.beam(corner(top, sx, sz), p(0.0, 0.93 * h, 0.0), th * 1.2, Surf::Plain);
+    }
+    let peak = p(0.0, h * 1.0, 0.0);
+    s.beam(p(0.0, 0.93 * h, 0.0), peak, th * 1.2, Surf::Plain);
+    pts.push(peak);
+    set.m(Layer::Beacon).cuboid(peak - Vec3::splat(0.08), peak + Vec3::splat(0.08), Surf::Lamp, 0.5);
+    pts
+}
+
+/// Parabolic sag between two attach points, 12 straight beams.
+fn catenary(set: &mut LayerSet, a: Vec3, b: Vec3) {
+    let span = (b - a).length();
+    let sag = span * 0.045;
+    let n = 12;
+    let pt = |i: usize| {
+        let t = i as f32 / n as f32;
+        a.lerp(b, t) - Vec3::Y * (sag * 4.0 * t * (1.0 - t))
+    };
+    for i in 0..n {
+        set.m(Layer::Steel).beam(pt(i), pt(i + 1), 0.045, Surf::Plain);
+    }
+}
+
+/// True when (x, z) sits under a pylon run: far towers keep clear of them.
+fn near_pylon(x: f32, z: f32) -> bool {
+    PYLON_RUNS.iter().any(|&(a, b, _, _)| {
+        let (ab, ap) = (b - a, Vec3::new(x, 0.0, z) - Vec3::new(a.x, 0.0, a.z));
+        let ab = Vec3::new(ab.x, 0.0, ab.z);
+        let t = (ap.dot(ab) / ab.length_squared()).clamp(0.0, 1.0);
+        (ap - ab * t).length() < 5.0
+    })
+}
+
+fn far_tower(set: &mut LayerSet, rng: &mut Rng, cx: f32, cz: f32, h: f32) {
+    if near_pylon(cx, cz) {
+        return;
+    }
+    let (w, d) = (rng.range(2.6, 4.8), rng.range(2.6, 4.8));
+    let (x0, z0, x1, z1) = (cx - w * 0.5, cz - d * 0.5, cx + w * 0.5, cz + d * 0.5);
+    let mut mass = Mesh::default();
+    mass.chamfered(Vec3::new(x0, -0.1, z0), Vec3::new(x1, h, z1), 0.2_f32.min(w * 0.2), Surf::Concrete, rng.f());
+    set.m(Layer::FarTower).append(&mass);
+    // Crown step + antenna.
+    let top = Vec3::new(cx, h, cz);
+    set.m(Layer::FarTower).cuboid(top + Vec3::new(-w * 0.28, 0.0, -d * 0.28), top + Vec3::new(w * 0.28, 0.9, d * 0.28), Surf::Concrete, 0.5);
+    if rng.chance(0.55) {
+        let m = rng.range(3.0, 8.0);
+        set.m(Layer::Steel).beam(top + Vec3::Y * 0.9, top + Vec3::Y * (0.9 + m), 0.05, Surf::Plain);
+        if rng.chance(0.6) {
+            let t = top + Vec3::Y * (0.9 + m);
+            set.m(Layer::Beacon).cuboid(t - Vec3::splat(0.12), t + Vec3::splat(0.12), Surf::Lamp, 0.5);
+        }
+    }
+}
+
+/// A business-district cluster: dense and tall in the middle, thinning out.
+fn cluster(set: &mut LayerSet, rng: &mut Rng, c: Vec2, size: Vec2, pitch: f32, hmin: f32, hmax: f32) {
+    let (nx, nz) = ((size.x / pitch) as i32, (size.y / pitch) as i32);
+    for i in 0..nx {
+        for j in 0..nz {
+            let dx = (i as f32 + 0.5) / nx as f32 * 2.0 - 1.0;
+            let dz = (j as f32 + 0.5) / nz as f32 * 2.0 - 1.0;
+            let core = (1.0 - (dx * dx + dz * dz).sqrt()).max(0.0);
+            if !rng.chance(0.3 + 0.65 * core) {
+                continue;
+            }
+            let cx = c.x + dx * size.x * 0.5 + rng.range(-0.25, 0.25) * pitch;
+            let cz = c.y + dz * size.y * 0.5 + rng.range(-0.25, 0.25) * pitch;
+            let h = hmin + (hmax - hmin) * (core * 0.75 + rng.f() * 0.35).min(1.0);
+            far_tower(set, rng, cx, cz, h);
+        }
+    }
+}
+
+/// Mid + far field: lower armoured blocks around the hero ring, business
+/// clusters at the east and north-east (the battle camera's view corridor
+/// and the overview's look direction), and a sparse outer ring so every
+/// direction has a skyline.
+fn far_field(set: &mut LayerSet, rng: &mut Rng, reserved: &[(i32, i32)]) {
+    let _ = reserved;
+    let (lo, hi) = (-(MARGIN + 5), GRID + MARGIN + 5);
+    for x in lo..hi {
+        for z in lo..hi {
+            let ox = if x < 0 { -x } else { (x - (GRID - 1)).max(0) };
+            let oz = if z < 0 { -z } else { (z - (GRID - 1)).max(0) };
+            let ring = ox.max(oz);
+            if ring <= MARGIN || !rng.chance(0.62) {
+                continue;
+            }
+            // Open boulevard east of the street end.
+            if x >= GRID && (0..=8).contains(&z) {
+                continue;
+            }
+            let cx = x as f32 * CELL + rng.range(-0.3, 0.3);
+            let cz = z as f32 * CELL + rng.range(-0.3, 0.3);
+            let hmax = if x >= GRID { 10.0 } else { 17.0 };
+            let h = rng.range(5.0, hmax) * (0.7 + 0.05 * (ring - MARGIN) as f32).min(1.3);
+            far_tower(set, rng, cx, cz, h);
+        }
+    }
+    cluster(set, rng, Vec2::new(96.0, 7.0), Vec2::new(70.0, 90.0), 6.2, 24.0, 62.0);
+    cluster(set, rng, Vec2::new(56.0, 78.0), Vec2::new(48.0, 40.0), 6.0, 20.0, 48.0);
+    for k in 0..50 {
+        let a = k as f32 / 50.0 * std::f32::consts::TAU + rng.range(-0.05, 0.05);
+        let r = rng.range(52.0, 120.0);
+        let (cx, cz) = (7.0 + a.cos() * r, 7.0 + a.sin() * r);
+        if cx > 28.0 && (-30.0..50.0).contains(&cz) {
+            continue; // keep the street-end sky open
+        }
+        let h = rng.range(14.0, 46.0);
+        far_tower(set, rng, cx, cz, h);
+    }
+}
+
+/// City-light plain, ground disc and two ridge layers.
+fn basin(set: &mut LayerSet, rng: &mut Rng) {
+    let centre = Vec3::new(7.0, -0.05, 7.0);
+    let sides = 40;
+    let radius = 420.0;
+    for i in 0..sides {
+        let (a0, a1) = (i as f32 / sides as f32 * std::f32::consts::TAU, (i + 1) as f32 / sides as f32 * std::f32::consts::TAU);
+        let p = |a: f32| centre + Vec3::new(a.cos(), 0.0, a.sin()) * radius;
+        set.m(Layer::Ground).tri([centre, p(a1), p(a0)], centre - Vec3::Y, Surf::Plain, 0.5);
+    }
+    // City lights scattered on the plain, denser toward the east CBD.
+    for _ in 0..900 {
+        let a = rng.range(0.0, std::f32::consts::TAU);
+        let r = rng.range(38.0, 260.0);
+        let p = Vec3::new(centre.x + a.cos() * r, 0.02, centre.z + a.sin() * r);
+        let s = 0.35 + r * 0.007;
+        let layer = match rng.f() {
+            f if f < 0.58 => Layer::LightsWarm,
+            f if f < 0.82 => Layer::LightsCyan,
+            _ => Layer::LightsRed,
+        };
+        set.m(layer).quad(
+            [p + Vec3::new(-s, 0.0, -s), p + Vec3::new(s, 0.0, -s), p + Vec3::new(s, 0.0, s), p + Vec3::new(-s, 0.0, s)],
+            p - Vec3::Y,
+            Surf::Lamp,
+            0.5,
+        );
+    }
+    // Ridge rings: inward-facing strips with a value-noise skyline.
+    for (layer, r, base_h, amp, seed) in [(Layer::RidgeFar, 520.0, 60.0, 50.0, 7u32), (Layer::RidgeNear, 360.0, 26.0, 30.0, 31u32)] {
+        let n = 96;
+        let height = |i: usize| {
+            let a = i as f32 / n as f32 * std::f32::consts::TAU;
+            let mut v = 0.0;
+            let mut f = 2.0;
+            let mut w = 1.0;
+            let mut norm = 0.0;
+            for o in 0..4 {
+                let ph = seed as f32 * 1.7 + o as f32 * 2.3;
+                v += w * ((a * f + ph).sin() * 0.5 + 0.5) * ((a * f * 1.7 + ph * 0.6).cos() * 0.25 + 0.75);
+                norm += w;
+                f *= 2.1;
+                w *= 0.5;
+            }
+            base_h + amp * (v / norm)
+        };
+        for i in 0..n {
+            let (a0, a1) = (i as f32 / n as f32 * std::f32::consts::TAU, (i + 1) as f32 / n as f32 * std::f32::consts::TAU);
+            let (h0, h1) = (height(i), height((i + 1) % n));
+            let p = |a: f32, y: f32| Vec3::new(centre.x + a.cos() * r, y, centre.z + a.sin() * r);
+            // The inside point is the basin centre axis, so faces look inward.
+            let am = (a0 + a1) * 0.5;
+            let outside = Vec3::new(centre.x + am.cos() * r * 3.0, 20.0, centre.z + am.sin() * r * 3.0);
+            set.m(layer).quad([p(a0, -2.0), p(a0, h0), p(a1, h1), p(a1, -2.0)], outside, Surf::Plain, 0.5);
+        }
+    }
+}
+
+/// Pylon runs (start, end, count, height): one across the street end,
+/// framed by the battle camera's sunset; one crossing the basin north of
+/// the block; one west.
+const PYLON_RUNS: [(Vec3, Vec3, usize, f32); 3] = [
+    (Vec3::new(27.0, -0.05, -36.0), Vec3::new(27.0, -0.05, 52.0), 5, 17.0),
+    (Vec3::new(-46.0, -0.05, -17.0), Vec3::new(62.0, -0.05, -17.0), 6, 16.0),
+    (Vec3::new(-26.0, -0.05, -40.0), Vec3::new(-26.0, -0.05, 30.0), 4, 15.0),
+];
+
+fn pylons(set: &mut LayerSet) {
+    for &(a, b, n, h) in &PYLON_RUNS {
+        pylon_line(set, a, b, n, h);
+    }
+}
+
+/// Pop-up tower sites: grid cells just outside the fight grid.
+const POPUP_SITES: [(i32, i32, usize, f32); 6] = [
+    (8, 1, 0, 0.10),
+    (8, 7, 1, 0.55),
+    (2, -1, 2, 0.30),
+    (6, 8, 3, 0.80),
+    (-2, 3, 0, 0.62),
+    (-3, 6, 3, 0.95),
+];
+
+pub fn build() -> Skyline {
+    let mut rng = Rng::new(0x70_4b_79_03);
+    let mut city = LayerSet::new();
+    let reserved: Vec<(i32, i32)> = POPUP_SITES.iter().map(|&(x, z, _, _)| (x, z)).collect();
+    hero_ring(&mut city, &mut rng, &reserved);
+    far_field(&mut city, &mut rng, &reserved);
+    pylons(&mut city);
+    basin(&mut city, &mut rng);
+
+    let mut popup_models = Vec::new();
+    let mut dims = Vec::new();
+    for v in 0..4 {
+        let (set, w, d, h) = popup_body(v, &mut rng);
+        dims.push((w, d, h));
+        popup_models.push(set);
+    }
+    let mut popups = Vec::new();
+    for (i, &(cx, cz, variant, phase)) in POPUP_SITES.iter().enumerate() {
+        let (w, d, h) = dims[variant];
+        let pos = Vec3::new(cx as f32 * CELL, 0.0, cz as f32 * CELL);
+        sleeve(&mut city, pos, w, d);
+        popups.push(PopupSpec {
+            variant,
+            pos,
+            height: h,
+            lo: if i % 3 == 2 { 0.16 } else { 0.38 },
+            phase,
+            period: 70.0 + 9.0 * i as f32,
+        });
+    }
+    Skyline { city, popup_models, popups }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deterministic() {
+        let a = build();
+        let b = build();
+        assert_eq!(a.city.triangle_count(), b.city.triangle_count());
+        assert_eq!(a.popups.len(), b.popups.len());
+    }
+
+    #[test]
+    fn budget_stays_sane() {
+        let s = build();
+        let city = s.city.triangle_count();
+        let popups: usize = s.popup_models.iter().map(LayerSet::triangle_count).sum();
+        assert!(city > 5_000, "city suspiciously small: {city}");
+        assert!(city < 120_000, "city over budget: {city}");
+        assert!(popups < 12_000, "popups over budget: {popups}");
+    }
+
+    #[test]
+    fn indices_in_range_and_normals_unit() {
+        let s = build();
+        for set in std::iter::once(&s.city).chain(s.popup_models.iter()) {
+            for (_, m) in set.layers() {
+                assert_eq!(m.indices.len() % 3, 0);
+                assert!(m.indices.iter().all(|&i| (i as usize) < m.verts.len()));
+                for v in &m.verts {
+                    let l = v.normal.length();
+                    assert!((l - 1.0).abs() < 1e-3 || l == 0.0, "bad normal {l}");
+                    assert!(v.pos.is_finite());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cuboid_faces_point_outward() {
+        let mut m = Mesh::default();
+        let c = Vec3::new(1.0, 2.0, 3.0);
+        m.cuboid(c - Vec3::new(1.0, 2.0, 0.5), c + Vec3::new(1.0, 2.0, 0.5), Surf::Plain, 0.0);
+        assert_eq!(m.triangle_count(), 12);
+        for t in m.indices.chunks(3) {
+            let (a, b, cc) = (m.verts[t[0] as usize], m.verts[t[1] as usize], m.verts[t[2] as usize]);
+            let geo = (b.pos - a.pos).cross(cc.pos - a.pos).normalize();
+            assert!(geo.dot(a.normal) > 0.99, "winding disagrees with normal");
+            assert!(a.normal.dot(a.pos - c) > 0.0, "normal points inward");
+        }
+    }
+
+    #[test]
+    fn hull_is_flagged_and_welded() {
+        let mut m = Mesh::default();
+        m.cuboid(Vec3::ZERO, Vec3::ONE, Surf::Concrete, 0.2);
+        let h = m.to_hull();
+        assert!(h.hull);
+        // Every corner normal is the averaged diagonal, so the shell stays closed.
+        for v in &h.verts {
+            assert!((v.normal.abs() - Vec3::splat(0.577)).abs().max_element() < 0.01);
+        }
+    }
+
+    #[test]
+    fn popup_extension_stays_in_range_and_moves() {
+        let s = build();
+        assert!(s.popups.len() >= 4);
+        for p in &s.popups {
+            let mut lo = f32::MAX;
+            let mut hi = f32::MIN;
+            for k in 0..400 {
+                let e = p.extension(k as f32 * p.period / 400.0);
+                assert!((0.0..=1.0).contains(&e));
+                lo = lo.min(e);
+                hi = hi.max(e);
+            }
+            assert!(hi - lo > 0.3, "popup never moves");
+            assert!(p.base_y(1.0).abs() < 1e-6 && p.base_y(0.0) < -p.height + 0.01);
+        }
+    }
+
+    #[test]
+    fn hero_ring_leaves_the_street_clear() {
+        // Every hero tower footprint stays outside the 8x8 fight grid.
+        let s = build();
+        let lo = -CELL * 0.5 + 0.3;
+        let hi = (GRID as f32 - 0.5) * CELL - 0.3;
+        for (l, m) in s.city.layers() {
+            if matches!(l, Layer::ConcreteWarm | Layer::ConcreteCool | Layer::ConcreteDark) {
+                for v in &m.verts {
+                    let inside = v.pos.x > lo && v.pos.x < hi && v.pos.z > lo && v.pos.z < hi && v.pos.y > 0.3;
+                    assert!(!inside, "geometry on the street at {:?}", v.pos);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn catenary_sags_between_attach_points() {
+        let mut set = LayerSet::new();
+        catenary(&mut set, Vec3::new(0.0, 10.0, 0.0), Vec3::new(30.0, 10.0, 0.0));
+        let ys: Vec<f32> = set.get(Layer::Steel).verts.iter().map(|v| v.pos.y).collect();
+        let min = ys.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(min < 9.0 && min > 8.0, "sag {min}");
+    }
+}

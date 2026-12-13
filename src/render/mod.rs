@@ -1,6 +1,8 @@
 //! Battle stage + city overview: Kenney surface / Space Kit underground,
 //! Quaternius skinned GLB mechs (Idle/Walk/Punch/Death), street/hangar lights.
 
+mod skyline;
+
 use std::collections::HashMap;
 
 use glam::{IVec2, Mat4, Quat, Vec3};
@@ -253,6 +255,8 @@ pub struct Arena {
     pub kind: ViewMode,
     visuals: HashMap<u32, MechVisual>,
     stage_handles: Vec<blade_engine::ObjectHandle>,
+    /// Procedural Tokyo-3 skyline (battle + surface views).
+    skyline: Option<skyline::Skyline>,
     pending_hits: Vec<PendingHit>,
     impact_flashes: Vec<ImpactFlash>,
     /// Remaining camera-punch seconds (sharp kick at impact).
@@ -272,13 +276,14 @@ impl Arena {
         info!("Spawning arena: {:?}", mode);
         let mut stage_handles = Vec::new();
         let mut visuals = HashMap::new();
+        let mut sky = None;
 
         match mode {
             ViewMode::Battle | ViewMode::CitySurface => {
                 stage_handles.extend(spawn_surface_roads(engine, 8, 8));
-                // Battle needs the denser skyscraper canyon; surface overview
-                // uses the same packing so screenshots match the Eva mood.
-                stage_handles.extend(spawn_surface_buildings(engine, 8, 8, true));
+                // Own towers, pop-ups, pylons and ridges (src/procgen): same
+                // canyon cells as the old Kenney ring, street left open.
+                sky = Some(skyline::Skyline::spawn(engine));
                 if mode == ViewMode::Battle {
                     for mech in &mission.mechs {
                         let vis = spawn_mech(engine, mech);
@@ -295,6 +300,7 @@ impl Arena {
             kind: mode,
             visuals,
             stage_handles,
+            skyline: sky,
             pending_hits: Vec::new(),
             impact_flashes: Vec::new(),
             punch_t: 0.0,
@@ -318,6 +324,9 @@ impl Arena {
         self.core_pulse.clear();
         for h in self.stage_handles.drain(..) {
             engine.remove_object(h);
+        }
+        if let Some(mut sky) = self.skyline.take() {
+            sky.clear(engine);
         }
         for h in self.light_handles.drain(..) {
             engine.remove_light(h);
@@ -701,6 +710,9 @@ impl Arena {
         selected: u32,
         dt: f32,
     ) {
+        if let Some(sky) = self.skyline.as_mut() {
+            sky.tick(engine, dt);
+        }
         if self.kind != ViewMode::Battle {
             return;
         }
@@ -1573,126 +1585,6 @@ fn spawn_surface_roads(
     handles
 }
 
-fn spawn_surface_buildings(
-    engine: &mut blade_engine::Engine,
-    width: i32,
-    height: i32,
-    dense: bool,
-) -> Vec<blade_engine::ObjectHandle> {
-    // Prefer skyscrapers so the 8×8 street reads as a Tokyo-3 canyon.
-    // Buildings sit *outside* the fight grid (outer rings only) so the street
-    // stays clear and the low hero camera isn't buried in rim walls.
-    let skyscrapers = [
-        "models/commercial/building-skyscraper-a.glb",
-        "models/commercial/building-skyscraper-b.glb",
-        "models/commercial/building-skyscraper-c.glb",
-        "models/commercial/building-skyscraper-d.glb",
-        "models/commercial/building-skyscraper-e.glb",
-    ];
-    let midrise = [
-        "models/commercial/building-a.glb",
-        "models/commercial/building-c.glb",
-        "models/commercial/building-e.glb",
-        "models/commercial/building-i.glb",
-        "models/commercial/building-l.glb",
-        "models/commercial/building-n.glb",
-    ];
-    let industrial = [
-        "models/industrial/building-a.glb",
-        "models/industrial/building-d.glb",
-        "models/industrial/building-h.glb",
-        "models/industrial/chimney-large.glb",
-    ];
-
-    let mut handles = Vec::new();
-    let mut i = 0usize;
-    // One extra ring vs prior Tokyo-3 pass — taller / tighter canyon.
-    let margin = if dense { 4 } else { 2 };
-
-    for x in -margin..width + margin {
-        for z in -margin..height + margin {
-            let outer = x < 0 || z < 0 || x >= width || z >= height;
-            if !outer {
-                // Fight grid stays open street — canyon walls are outside.
-                continue;
-            }
-            let ring = (-x)
-                .max(x - (width - 1))
-                .max((-z).max(z - (height - 1)));
-            // Camera approaches from the west (behind players); keep that side
-            // buffered. Pack N/S/E walls closer (ring 1) for canyon framing.
-            let west_approach = x < 0;
-            let place = if dense {
-                if west_approach {
-                    ring >= 2 && ring <= 4
-                } else {
-                    ring >= 1 && ring <= 4
-                }
-            } else {
-                ring == 2 && (x + z) % 2 == 0
-            };
-            if !place {
-                continue;
-            }
-
-            // Dark ground pad under each tower so dusk sky doesn't leak
-            // through Kenney footprints as lilac voids.
-            let pos = cell_to_world(IVec2::new(x, z));
-            let pad = add_static(
-                engine,
-                format!("bld-pad-{i}"),
-                "models/roads/tile-low.glb",
-                [pos.x, -1.02, pos.z],
-                CELL * 1.05,
-            );
-            engine.set_color_tint(pad, [0.22, 0.20, 0.24, 1.0]);
-            handles.push(pad);
-
-            let path = if ring >= 3 && (i % 4 == 0) {
-                industrial[i % industrial.len()]
-            } else if i % 7 == 0 {
-                midrise[i % midrise.len()]
-            } else {
-                skyscrapers[i % skyscrapers.len()]
-            };
-
-            let scale = if path.contains("skyscraper") {
-                let base = if dense { 1.95 } else { 1.35 };
-                base + ((i % 5) as f32) * 0.22
-            } else if path.contains("chimney") {
-                1.65
-            } else if dense {
-                1.45
-            } else {
-                1.1
-            };
-            let h = add_static(
-                engine,
-                format!("bld-{i}"),
-                path,
-                [pos.x, 0.0, pos.z],
-                scale,
-            );
-            // Night façade tints: cool dusk walls + occasional warm/cyan
-            // "lit floor" boosts (shader also adds procedural window glitter).
-            // Dim, dusk-painted concrete. The previous cyan neon catch
-            // ([0.45, 0.68, 0.78]) made the near-left wall the brightest
-            // thing in the battle frame and drowned the sodium pools.
-            let tint = match i % 5 {
-                0 => [0.46, 0.38, 0.30, 1.0],       // warm dusk wall
-                1 => [0.32, 0.32, 0.36, 1.0],       // cool-neutral dusk
-                2 => [0.52, 0.38, 0.28, 1.0],       // sodium-washed façade
-                3 => [0.70, 0.48, 0.24, 1.0],       // lit warm floors (muted)
-                _ => [0.22, 0.26, 0.32, 1.0],       // dim cool dusk, not neon
-            };
-            engine.set_color_tint(h, tint);
-            handles.push(h);
-            i += 1;
-        }
-    }
-    handles
-}
-
 /// Modular Geofront: pieces abut on edges, never share floor area (avoids Z-fight).
 ///
 /// Kenney Space Kit extents (XZ):
@@ -1987,8 +1879,8 @@ pub fn city_camera(mode: ViewMode) -> blade_engine::FrameCamera {
         ViewMode::CitySurface => {
             // Hero canyon overview: lower ¾ into the dusk street, sky glow
             // between towers (Eva city establishing beat).
-            let eye = Vec3::new(-5.5, 8.2, -3.5);
-            let focus = Vec3::new(7.5, 4.2, 7.5);
+            let eye = Vec3::new(50.0, 20.0, -14.0);
+            let focus = Vec3::new(0.0, 4.0, 8.0);
             frame_camera(eye, focus, 0.76)
         }
         ViewMode::CityUnderground => {
@@ -2002,6 +1894,13 @@ pub fn city_camera(mode: ViewMode) -> blade_engine::FrameCamera {
         )
         .camera(),
     }
+}
+
+/// Parse GEOFRONT_CAM (six comma-separated floats: eye xyz, focus xyz).
+fn cam_override() -> Option<(Vec3, Vec3)> {
+    let raw = std::env::var("GEOFRONT_CAM").ok()?;
+    let v: Vec<f32> = raw.split(',').filter_map(|t| t.trim().parse().ok()).collect();
+    (v.len() == 6).then(|| (Vec3::new(v[0], v[1], v[2]), Vec3::new(v[3], v[4], v[5])))
 }
 
 /// Held WASD / look / wheel for one frame. Gameplay reads this, not raw events.
@@ -2041,12 +1940,18 @@ pub struct FlyCam {
 
 impl FlyCam {
     pub fn for_mode(mode: ViewMode) -> Self {
+        // Screenshot / art-review override: GEOFRONT_CAM="ex,ey,ez,fx,fy,fz".
+        if let Some((eye, focus)) = cam_override() {
+            let mut cam = Self::from_eye_focus(eye, focus);
+            cam.piloted = true;
+            return cam;
+        }
         let (eye, focus) = match mode {
             ViewMode::CitySurface | ViewMode::CityUnderground => {
                 // Keep FlyCam seed in lockstep with city_camera.
                 let _ = city_camera(mode);
                 match mode {
-                    ViewMode::CitySurface => (Vec3::new(-6.0, 18.0, -4.0), Vec3::new(7.0, 2.0, 7.0)),
+                    ViewMode::CitySurface => (Vec3::new(50.0, 20.0, -14.0), Vec3::new(0.0, 4.0, 8.0)),
                     _ => (Vec3::new(-18.0, 16.0, -16.0), Vec3::new(0.0, 1.5, 8.0)),
                 }
             }

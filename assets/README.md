@@ -26,7 +26,7 @@ When bumping the Blade git rev, re-diff `raster.wgsl` against
 
 ## models/
 
-Kenney CC0 city + Space Kit pieces used by the battle / city views.
+Kenney CC0 road + Space Kit pieces used by the battle / city views. The surface skyline (towers, pop-up towers, pylons) is procedural: see src/procgen.
 
 Layout (each folder needs a sibling `Textures/colormap.png` because the GLBs reference `Textures/colormap.png`):
 

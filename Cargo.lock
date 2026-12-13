@@ -1065,6 +1065,7 @@ dependencies = [
 name = "geofront"
 version = "0.1.0"
 dependencies = [
+ "blade-asset",
  "blade-engine",
  "blade-graphics",
  "blade-particle",
