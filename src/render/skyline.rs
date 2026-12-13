@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use glam::{Quat, Vec3};
 use log::info;
 
-use crate::procgen::skyline::{self as pg, LayerSet, PopupSpec};
+use crate::procgen::skyline::{self as pg, LayerSet, MatSpec, PopupSpec};
 use crate::procgen::Mesh;
 
 /// Vertex marker for ink-hull geometry (real bitangent signs are +-1); the
@@ -20,7 +20,7 @@ const HULL_FLAG: f32 = 2.0;
 /// Hull draws are flagged for the colour pass by an impossible metalness.
 const HULL_METALNESS: f32 = 8.0;
 
-type ModelHandle = blade_asset::Handle<blade_render::Model>;
+pub(super) type ModelHandle = blade_asset::Handle<blade_render::Model>;
 
 struct Models {
     city: ModelHandle,
@@ -43,23 +43,23 @@ fn tangent_for(n: Vec3) -> Vec3 {
     n.cross(helper).normalize_or_zero()
 }
 
+/// One Blade geometry for a layer mesh (shared with render::units).
+pub(super) fn geometry(name: &str, spec: MatSpec, mesh: &Mesh) -> blade_render::ProceduralGeometry {
+    let (vertices, indices) = convert(mesh);
+    blade_render::ProceduralGeometry {
+        name: name.to_string(),
+        vertices,
+        indices,
+        base_color_factor: spec.color,
+        metalness: if mesh.hull { HULL_METALNESS } else { spec.metalness },
+        roughness: spec.roughness,
+        emissive_factor: spec.emissive,
+    }
+}
+
 /// One Blade geometry per non-empty layer.
 fn geometries(set: &LayerSet) -> Vec<blade_render::ProceduralGeometry> {
-    set.layers()
-        .map(|(layer, mesh)| {
-            let spec = layer.spec();
-            let (vertices, indices) = convert(mesh);
-            blade_render::ProceduralGeometry {
-                name: layer.name().to_string(),
-                vertices,
-                indices,
-                base_color_factor: spec.color,
-                metalness: if mesh.hull { HULL_METALNESS } else { spec.metalness },
-                roughness: spec.roughness,
-                emissive_factor: spec.emissive,
-            }
-        })
-        .collect()
+    set.layers().map(|(layer, mesh)| geometry(layer.name(), layer.spec(), mesh)).collect()
 }
 
 fn convert(mesh: &Mesh) -> (Vec<blade_render::Vertex>, Vec<u32>) {

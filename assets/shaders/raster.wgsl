@@ -100,6 +100,8 @@ fn is_angel() -> bool {
 // bitangent_sign = 2 per vertex for the shadow pass.
 const CLASS_CONCRETE: i32 = 1;
 const CLASS_GLASS: i32 = 2;
+// Procedural units (src/procgen/units.rs): lit and rimmed like skinned mechs.
+const CLASS_UNIT: i32 = 5;
 
 fn proc_class(uv: vec2<f32>) -> i32 {
     return select(0, i32(floor(uv.x - 49.5)), uv.x > 49.5);
@@ -155,7 +157,8 @@ fn raster_vertex(
 ) -> VertexOutput {
     var out: VertexOutput;
     var pos_world = draw_params.model * vec4<f32>(position, 1.0);
-    out.kind = select(0.0, 1.0, skinned);
+    let unit_proc = proc_class(input.tex_coords) == CLASS_UNIT;
+    out.kind = select(0.0, 1.0, skinned || unit_proc);
     if (is_hull_draw()) {
         // Un-mirror (M * -p == the base visual), then extrude along the
         // world normal by a near-constant screen width: ~0.0042 rad is
@@ -170,7 +173,7 @@ fn raster_vertex(
         let width = clamp(w * 0.0042, 0.02, 0.14) * select(1.0, 1.35, is_angel());
         let away = normalize(base.xyz - frame_params.camera_pos.xyz);
         // Units are thin and close: a push would sink their ink into the body.
-        let push = select(0.05 + w * 0.004, 0.0, skinned);
+        let push = select(0.05 + w * 0.004, 0.0, skinned || unit_proc);
         pos_world = vec4<f32>(base.xyz + n_world * width + away * push, 1.0);
         out.kind = 2.0;
     }
