@@ -96,6 +96,22 @@ fn transform(pos: Vec3) -> blade_engine::Transform {
     }
 }
 
+thread_local! {
+    static CAVERN: RefCell<Option<ModelHandle>> = const { RefCell::new(None) };
+}
+
+/// The Geofront cavern shell (ceiling lamps, hanging towers, rock wall, floor).
+pub fn spawn_cavern(engine: &mut blade_engine::Engine) -> blade_engine::ObjectHandle {
+    let model = CAVERN.with(|c| {
+        *c.borrow_mut().get_or_insert_with(|| {
+            let set = pg::cavern();
+            info!("Cavern: {} triangles", set.triangle_count());
+            engine.create_model("geofront-cavern", geometries(&set))
+        })
+    });
+    engine.add_object_with_model("geofront-cavern", model, transform(Vec3::ZERO), blade_engine::DynamicInput::Empty)
+}
+
 impl Skyline {
     pub fn spawn(engine: &mut blade_engine::Engine) -> Self {
         MODELS.with(|cell| {

@@ -535,6 +535,13 @@ fn raster_fs(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
     let lit = step(0.55, h) * facade * pane;
     var window_col = mix(vec3<f32>(1.55, 0.82, 0.28), vec3<f32>(0.35, 0.95, 1.15), step(0.72, h2));
     window_col *= lit * (0.55 + 0.55 * h2);
+    // Subtle life: a slow shimmer on every lit pane, and now and then an
+    // office (one pane in ten) switches off for a few seconds. The clock is
+    // carried in light slot 0 (see Arena::sync_lights).
+    let tclk = light_params.lights[0].intensity.x;
+    let shimmer = 0.9 + 0.1 * sin(tclk * (1.3 + h * 2.7) + h2 * 40.0);
+    let office_off = step(0.9, h2) * step(0.8, fract(tclk * 0.09 + h * 17.0));
+    window_col *= shimmer * (1.0 - 0.75 * office_off);
 
     // Procedural towers: hemispheric sky fill so the shadow side reads cool
     // blue-grey concrete (as in the Rebuild frames), not a black cut-out.
@@ -554,13 +561,25 @@ fn raster_fs(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
     let mid_fog = smoothstep(18.0, 110.0, dist);
     let fog_col = mix(mix(vec3<f32>(0.95, 0.38, 0.18), sky_fog * vec3<f32>(0.62, 0.5, 0.44), mid_fog), sky_fog, far_fog);
     let fog_amt = mix(clamp(fog_t, 0.0, 0.22) * mix(1.0, 0.65, mid_fog), 0.94, far_fog);
-    color = mix(color, fog_col, fog_amt);
+    // Geofront cavern (space-sky flag): warm dust haze instead of dusk fog.
+    let cavern = frame_params.ambient_color.w > 0.5;
+    if (cavern) {
+        color = mix(color, vec3<f32>(0.2, 0.078, 0.028), clamp(1.0 - exp(-max(dist - 20.0, 0.0) * 0.016), 0.0, 0.6));
+    } else {
+        color = mix(color, fog_col, fog_amt);
+    }
 
     let mapped = color / (color + vec3<f32>(1.0));
     // Stronger midtone contrast in the street camera; surface overview keeps
     // the milder S-curve so the already-dusk establishing shot does not crush.
     let contrast = mapped * mapped * (3.0 - 2.0 * mapped);
-    let graded = mix(mapped, contrast, mix(0.4, 0.5, cam_low));
+    var graded = mix(mapped, contrast, mix(0.4, 0.5, cam_low));
+    if (cavern) {
+        // Dusk-amber grade and a little warm film grain.
+        graded = graded * vec3<f32>(1.1, 0.94, 0.74);
+        let grain = fract(sin(dot(input.clip_pos.xy, vec2<f32>(12.9898, 78.233))) * 43758.5453) - 0.5;
+        graded = graded + vec3<f32>(1.0, 0.7, 0.4) * grain * 0.05 * (0.4 + graded.r);
+    }
     return vec4<f32>(encode_surface_color(graded, frame_params.settings.y > 0.5), 1.0);
 }
 
@@ -650,6 +669,13 @@ fn raster_sky_fs(input: SkyOutput) -> @location(0) vec4<f32> {
                 let tint2 = mix(vec3<f32>(0.5, 0.65, 1.0), vec3<f32>(1.0, 0.7, 0.5), g);
                 color = color + tint2 * b2;
             }
+            // Geofront cavern: the stars become far lamps in a warm dust haze,
+            // glowing amber toward the dome and dark above.
+            let up = dir.y;
+            var haze = mix(vec3<f32>(0.2, 0.078, 0.028), vec3<f32>(0.045, 0.018, 0.01), smoothstep(-0.2, 0.7, up));
+            haze = haze + vec3<f32>(0.08, 0.03, 0.01) * smoothstep(0.5, -0.9, up);
+            let grain = fract(sin(dot(input.clip_pos.xy, vec2<f32>(12.9898, 78.233))) * 43758.5453) - 0.5;
+            color = haze + color * vec3<f32>(0.5, 0.3, 0.14) + vec3<f32>(1.0, 0.7, 0.4) * grain * 0.04;
         } else {
             // Tokyo-3 twilight; the same function drives the distance fog.
             let cam_low = smoothstep(14.0, 5.0, sky_params.camera_pos.y);

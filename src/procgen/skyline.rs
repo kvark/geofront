@@ -855,6 +855,69 @@ fn basin(set: &mut LayerSet, rng: &mut Rng) {
     }
 }
 
+/// Height of the Geofront cavern ceiling.
+pub const CAVERN_CEILING: f32 = 42.0;
+
+/// The Geofront cavern shell: ceiling with lamp grid, a rock wall ring, a
+/// dark floor and skyscrapers hanging upside down from the ceiling (their
+/// roofs become glowing amber undersides).
+pub fn cavern() -> LayerSet {
+    let c = CAVERN_CEILING;
+    let mut rng = Rng::new(0x6e0f_407);
+    let mut set = LayerSet::new();
+    let centre = Vec2::new(0.0, 10.0);
+    // Hanging towers on two rings and a few over the facility, leaving the
+    // overview camera's corner (south-west) open.
+    let mut sites: Vec<(Vec2, f32)> = Vec::new();
+    for ring in 0..2 {
+        let n = 14 + ring * 6;
+        let r = 40.0 + ring as f32 * 11.0;
+        for i in 0..n {
+            let a = (i as f32 + 0.5 * ring as f32) / n as f32 * std::f32::consts::TAU;
+            let p = centre + Vec2::new(a.cos(), a.sin()) * r;
+            if p.x < -8.0 && p.y < -4.0 {
+                continue;
+            }
+            sites.push((p, rng.range(11.0, 24.0)));
+        }
+    }
+    for p in [Vec2::new(14.0, 36.0), Vec2::new(-14.0, 38.0), Vec2::new(30.0, 16.0), Vec2::new(-34.0, 20.0)] {
+        sites.push((p, rng.range(9.0, 13.0)));
+    }
+    for (p, h) in sites {
+        let (w, d) = (rng.range(3.2, 6.0), rng.range(3.2, 6.0));
+        let lot = Lot { x0: p.x - w * 0.5, z0: p.y - d * 0.5, x1: p.x + w * 0.5, z1: p.y + d * 0.5 };
+        let mut t = LayerSet::new();
+        let style = pick_style(&mut rng, h);
+        tower(&mut t, &mut rng, lot, h, style);
+        // The roof, soon the underside, is a lit panel.
+        t.m(Layer::Amber).cuboid(Vec3::new(lot.x0 + 0.1, h, lot.z0 + 0.1), Vec3::new(lot.x1 - 0.1, h + 0.12, lot.z1 - 0.1), Surf::Lamp, 0.5);
+        for l in LAYERS {
+            let mut m = t.get(l).clone();
+            if m.is_empty() {
+                continue;
+            }
+            m.mirror_y(c * 0.5);
+            set.m(l).append(&m);
+        }
+    }
+    // Ceiling slab and lamp grid.
+    set.m(Layer::ConcreteDark).cuboid(Vec3::new(-110.0, c, -100.0), Vec3::new(110.0, c + 3.0, 120.0), Surf::Plain, 0.5);
+    for ix in -4..=4 {
+        for iz in -3..=5 {
+            let (x, z) = (ix as f32 * 14.0, iz as f32 * 14.0);
+            set.m(Layer::LightsWarm).cuboid(Vec3::new(x - 1.4, c - 0.12, z - 1.4), Vec3::new(x + 1.4, c, z + 1.4), Surf::Lamp, 0.5);
+        }
+    }
+    // Rock wall ring and floor.
+    let mut wall = Mesh::default();
+    wall.cylinder(Vec3::new(centre.x, -8.0, centre.y), 92.0, c + 8.0, 28, Surf::Plain, 0.5);
+    wall.invert();
+    set.m(Layer::ConcreteDark).append(&wall);
+    set.m(Layer::Ground).cuboid(Vec3::new(-100.0, -6.0, -90.0), Vec3::new(100.0, -0.35, 110.0), Surf::Plain, 0.5);
+    set
+}
+
 /// Open street rectangle (min xz, max xz): the fight grid plus the empty
 /// ring-1 cell west of it (the hero ring only starts at ring 2 there),
 /// shrunk by 'margin' on every side. The hero ring keeps all concrete

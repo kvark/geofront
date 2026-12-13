@@ -3,6 +3,7 @@
 
 mod fx;
 mod skyline;
+mod traffic;
 mod units;
 
 use std::collections::HashMap;
@@ -282,6 +283,8 @@ pub struct Arena {
     light_handles: Vec<blade_engine::LightHandle>,
     /// Sparks, debris, smoke, blasts, ripples, beacons (render/fx.rs).
     fx: fx::Fx,
+    /// Cars crawling the avenues (surface and battle views).
+    traffic: Option<traffic::Traffic>,
 }
 
 impl Arena {
@@ -306,12 +309,15 @@ impl Arena {
             }
             ViewMode::CityUnderground => {
                 stage_handles.extend(spawn_underground_facility(engine));
+                stage_handles.push(skyline::spawn_cavern(engine));
             }
         }
 
-        let beacons = if sky.is_some() { skyline::Skyline::beacon_points(9.0, 36) } else { Vec::new() };
+        let overview = mode == ViewMode::CitySurface;
+        let beacons = if sky.is_some() { skyline::Skyline::beacon_points(if overview { 5.0 } else { 9.0 }, if overview { 70 } else { 36 }) } else { Vec::new() };
         Self {
-            fx: fx::Fx::spawn(engine, beacons),
+            traffic: sky.is_some().then(|| traffic::Traffic::spawn(engine)),
+            fx: fx::Fx::spawn(engine, beacons, overview),
             kind: mode,
             visuals,
             stage_handles,
@@ -338,6 +344,9 @@ impl Arena {
         self.at_field_break.clear();
         self.core_pulse.clear();
         self.fx.clear(engine);
+        if let Some(mut t) = self.traffic.take() {
+            t.clear(engine);
+        }
         for h in self.stage_handles.drain(..) {
             engine.remove_object(h);
         }
@@ -555,8 +564,13 @@ impl Arena {
             });
         };
 
+        // Clock for the shader's window flicker: a far-away light whose
+        // intensity carries the time (slot 0, no visible contribution).
+        push(&mut lights, [0.0, -4000.0, 0.0], [1.0, 0.0, 0.0], self.fx.clock(), 0.01);
         match self.kind {
             ViewMode::CityUnderground => {
+                // Hangar, halls and rooms, plus two warm washes from the
+                // ceiling-hung towers over the hangar and the command room.
                 for pos in [
                     [0.0, 3.2, 0.0],
                     [0.0, 3.0, 14.0],
@@ -565,8 +579,9 @@ impl Arena {
                     [-20.0, 3.0, 0.0],
                     [0.0, 2.4, -10.0],
                 ] {
-                    push(&mut lights, pos, [1.0, 0.82, 0.55], 55.0, 14.0);
+                    push(&mut lights, pos, [1.0, 0.6, 0.28], 85.0, 15.0);
                 }
+                push(&mut lights, [0.0, 16.0, 6.0], [1.0, 0.55, 0.22], 3200.0, 30.0);
             }
             ViewMode::CitySurface | ViewMode::Battle => {
                 // Warm sodium + cool neon accents. Budget: 2 sodium + 1 neon
@@ -583,7 +598,7 @@ impl Arena {
                 // Surface keeps a wide, hot lobe so lavapipe reads pools from
                 // the overview. Battle sits inside that lobe, so the same 980
                 // flood was bleaching nearby walls and pale armor plates.
-                let sodium = [1.0, 0.42, 0.08];
+                let sodium = [1.0, 0.32, 0.04];
                 let battle = self.kind == ViewMode::Battle;
                 let sodium_i = if battle { 420.0 } else { 980.0 } * (1.0 + 2.8 * kick);
                 let sodium_r = if battle { 10.5 } else { 18.0 } + (if battle { 3.0 } else { 5.0 }) * kick;
@@ -728,6 +743,10 @@ impl Arena {
             sky.tick(engine, dt);
         }
         self.fx.tick(engine, mission, &mut self.visuals, self.kind == ViewMode::Battle, dt);
+        if let Some(t) = self.traffic.as_mut() {
+            let (blockers, hot) = traffic::inputs(mission, &self.visuals, &self.impact_flashes, self.kind == ViewMode::Battle);
+            t.tick(engine, dt, &blockers, &hot);
+        }
         if self.kind != ViewMode::Battle {
             return;
         }
@@ -1886,7 +1905,7 @@ pub fn combat_rig(
         .iter()
         .map(|q| Vec3::new(q.x - center.x, 0.0, q.z - center.z).length())
         .fold(0.0f32, f32::max)
-        + 1.1;
+        + 1.7;
 
     let k = (impact_t / 1.15).clamp(0.0, 1.0);
     let k = k * k;
@@ -1895,11 +1914,11 @@ pub fn combat_rig(
     // Lower ¾ anime combat frame: stay in the canyon, pull back so the
     // full group fits, and keep the side offset modest so the far Angel
     // stays in front of the camera. Punch is a sharp FOV/dolly jolt.
-    let dist = (10.4 + radius * 0.24 - k * 1.6 - punch * 0.7).clamp(9.0, 13.6);
+    let dist = (10.4 + radius * 0.28 - k * 1.6 - punch * 0.7).clamp(9.0, 14.2);
     let jolt = (punch_t * 53.0).sin() * punch * 0.24;
     let side_off = 1.6 - k * 0.2 + jolt;
     let height = 3.1 - k * 0.2 + punch * 0.08;
-    let fov = 1.06 + k * 0.12 + punch * 0.10;
+    let fov = 1.1 + k * 0.12 + punch * 0.10;
 
     // Keep the eye in the open street (pulled toward the units when the
     // ideal spot would be inside a tower) and widen the lens to compensate.
@@ -1917,6 +1936,10 @@ pub fn combat_rig(
     CamRig { eye: eye + shift * 0.35, focus: focus + shift + Vec3::Y * (0.2 + k * 0.4), fov }
 }
 
+/// Geofront overview: low enough to see the ceiling-hung towers.
+const UG_EYE: Vec3 = Vec3::new(-27.0, 12.5, -23.0);
+const UG_FOCUS: Vec3 = Vec3::new(3.0, 4.0, 10.0);
+
 /// Elevated city overview cameras — also used to seed FlyCam.
 pub fn city_camera(mode: ViewMode) -> blade_engine::FrameCamera {
     match mode {
@@ -1928,9 +1951,7 @@ pub fn city_camera(mode: ViewMode) -> blade_engine::FrameCamera {
             frame_camera(eye, focus, 0.76)
         }
         ViewMode::CityUnderground => {
-            let eye = Vec3::new(-18.0, 16.0, -16.0);
-            let focus = Vec3::new(0.0, 1.5, 8.0);
-            frame_camera(eye, focus, 0.78)
+            frame_camera(UG_EYE, UG_FOCUS, 0.95)
         }
         ViewMode::Battle => FlyCam::from_eye_focus(
             Vec3::new(-1.5, 3.2, 11.0),
@@ -1996,7 +2017,7 @@ impl FlyCam {
                 let _ = city_camera(mode);
                 match mode {
                     ViewMode::CitySurface => (Vec3::new(50.0, 20.0, -14.0), Vec3::new(0.0, 4.0, 8.0)),
-                    _ => (Vec3::new(-18.0, 16.0, -16.0), Vec3::new(0.0, 1.5, 8.0)),
+                    _ => (UG_EYE, UG_FOCUS),
                 }
             }
             ViewMode::Battle => (Vec3::new(-2.0, 3.4, 9.0), Vec3::new(7.0, 1.5, 7.0)),
