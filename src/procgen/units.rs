@@ -250,6 +250,23 @@ impl UnitSet {
     fn ball(&mut self, l: UL, c: Vec3, r: f32) {
         self.meshes[l.idx()].sphere(c, r, 8, 12, Surf::Unit, 0.5);
     }
+    /// Smooth ellipsoid with the given radii.
+    fn ellipsoid(&mut self, l: UL, c: Vec3, radii: Vec3) {
+        let mut m = Mesh::default();
+        m.sphere(Vec3::ZERO, 1.0, 8, 14, Surf::Unit, 0.5);
+        m.stretch(radii);
+        m.translate(c);
+        self.meshes[l.idx()].append(&m);
+    }
+    /// Round tapered limb.
+    fn tube(&mut self, l: UL, a: Vec3, b: Vec3, ra: f32, rb: f32) {
+        self.meshes[l.idx()].tube(a, b, ra, rb, 10, Surf::Unit, 0.5);
+    }
+    /// A clean red sphere (no halo behind it) with the pale glint.
+    fn core_clean(&mut self, c: Vec3, r: f32) {
+        self.ball(UL::Core, c, r);
+        self.ball(UL::CoreHot, c + v(-0.4, 0.45, 0.78).normalize() * r * 0.96, r * 0.17);
+    }
     fn beam(&mut self, l: UL, a: Vec3, b: Vec3, thick: f32) {
         self.meshes[l.idx()].beam(a, b, thick, Surf::Unit);
     }
@@ -368,11 +385,10 @@ fn eva(kind: UnitKind) -> Rig {
     let torso = b.abs("torso", Some(pel), v(0.0, 1.92, 0.0), rx(0.40), |s| {
         // Wasp waist, then the ribcage swells into narrow, rounded shoulders.
         s.limb(UL::Dark, v(0.0, 1.8, 0.0), v(0.0, 2.2, 0.0), 0.1, 0.12);
-        s.convex(UL::Plate, &[
-            v(-0.13, 2.12, -0.1), v(0.13, 2.12, -0.1), v(0.13, 2.12, 0.1), v(-0.13, 2.12, 0.1),
-            v(-0.3, 2.86, -0.2), v(0.3, 2.86, -0.2), v(0.3, 2.86, 0.2), v(-0.3, 2.86, 0.2),
-            v(-0.28, 2.5, -0.17), v(0.28, 2.5, -0.17), v(0.28, 2.5, 0.19), v(-0.28, 2.5, 0.19),
-        ]);
+        // Rounded ribcage and a broader upper chest instead of a faceted slab.
+        s.ellipsoid(UL::Plate, v(0.0, 2.42, 0.0), v(0.24, 0.34, 0.18));
+        s.ellipsoid(UL::Plate, v(0.0, 2.74, 0.0), v(0.29, 0.2, 0.19));
+        s.tube(UL::Plate, v(0.0, 2.14, 0.0), v(0.0, 2.4, 0.0), 0.12, 0.2);
         // Hunched upper back.
         s.convex(UL::Plate2, &[
             v(-0.2, 2.46, -0.16), v(0.2, 2.46, -0.16), v(-0.15, 3.0, -0.3), v(0.15, 3.0, -0.3),
@@ -386,7 +402,7 @@ fn eva(kind: UnitKind) -> Rig {
         s.block(UL::Dark, v(0.0, 2.95, 0.0), v(0.06, 0.1, 0.06));
         for sx in [-1.0f32, 1.0] {
             // Round shoulder joint with a slim armour cap.
-            s.ball(UL::Plate, v(sx * 0.33, 2.78, 0.0), 0.14);
+            s.ball(UL::Plate, v(sx * 0.33, 2.78, 0.0), 0.15);
             s.convex(UL::Plate, &[
                 v(sx * 0.25, 2.95, -0.16), v(sx * 0.25, 2.95, 0.17), v(sx * 0.47, 2.86, -0.12), v(sx * 0.47, 2.86, 0.14),
                 v(sx * 0.25, 2.72, -0.14), v(sx * 0.25, 2.72, 0.15), v(sx * 0.44, 2.66, -0.1), v(sx * 0.44, 2.66, 0.12),
@@ -444,12 +460,12 @@ fn eva(kind: UnitKind) -> Rig {
         let w0 = v(sx * 0.42, 0.84, 0.2);
         let up = b.abs(if si == 0 { "arm-l-up" } else { "arm-r-up" }, Some(torso), s0, rx(-0.34), |s| {
             s.ball(UL::Dark, s0, 0.075);
-            s.limb(UL::Plate, s0, e0, 0.068, 0.052);
+            s.tube(UL::Plate, s0, e0, 0.072, 0.05);
             s.block(UL::Plate2, (s0 + e0) * 0.5 + v(sx * 0.05, 0.12, 0.0), v(0.02, 0.2, 0.06));
         });
         b.abs(if si == 0 { "arm-l-lo" } else { "arm-r-lo" }, Some(up), e0, rx(0.0), |s| {
             s.ball(UL::Plate, e0, 0.075);
-            s.limb(UL::Plate, e0, w0, 0.056, 0.04);
+            s.tube(UL::Plate, e0, w0, 0.056, 0.038);
             s.limb(UL::Plate2, e0 + v(sx * 0.05, -0.05, 0.0), w0 + v(sx * 0.04, 0.12, 0.0), 0.022, 0.02);
             s.block(UL::Dark, w0 + v(0.0, -0.08, 0.02), v(0.04, 0.08, 0.035));
             for k in [-1.0f32, 0.0, 1.0] {
@@ -463,12 +479,12 @@ fn eva(kind: UnitKind) -> Rig {
         let a0 = v(sx * 0.17, 0.22, -0.04);
         let up = b.abs(if si == 0 { "leg-l-up" } else { "leg-r-up" }, Some(pel), h0, Quat::IDENTITY, |s| {
             s.ball(UL::Dark, h0, 0.085);
-            s.limb2(UL::Plate, h0, k0, Vec2::new(0.095, 0.1), Vec2::new(0.065, 0.07));
+            s.tube(UL::Plate, h0, k0, 0.1, 0.066);
             s.limb2(UL::Plate2, h0 + v(0.0, -0.12, 0.08), k0 + v(0.0, 0.1, 0.07), Vec2::new(0.05, 0.02), Vec2::new(0.045, 0.02));
         });
         b.abs(if si == 0 { "leg-l-lo" } else { "leg-r-lo" }, Some(up), k0, Quat::IDENTITY, |s| {
             s.ball(UL::Plate, k0, 0.075);
-            s.limb2(UL::Plate, k0, a0, Vec2::new(0.07, 0.078), Vec2::new(0.048, 0.055));
+            s.tube(UL::Plate, k0, a0, 0.074, 0.048);
             s.block(UL::Plate2, (k0 + a0) * 0.5 + v(0.0, 0.05, -0.07), v(0.045, 0.2, 0.03));
             s.spike(UL::Plate2, k0 + v(0.0, 0.0, 0.08), k0 + v(0.0, 0.07, 0.26), v(0.04, 0.0, 0.0), v(0.0, 0.04, 0.0));
             // Foot: heel block + tapered toe.
@@ -667,7 +683,7 @@ fn shamshel() -> Rig {
         s.block(UL::Dark, v(0.0, 0.16, 0.72), v(0.3, 0.025, 0.02));
         s.block(UL::Eye, v(0.0, 0.16, 0.74), v(0.14, 0.01, 0.01));
         s.spike(UL::Bone, v(0.0, 0.3, 0.1), v(0.0, 0.72, -0.35), v(0.07, 0.0, 0.0), v(0.0, 0.0, 0.08));
-        s.core(v(0.0, 0.02, 0.8), 0.27);
+        s.core_clean(v(0.0, 0.02, 0.8), 0.27);
     });
     for sx in [-1.0f32, 1.0] {
         let mut wp = head;
@@ -874,7 +890,7 @@ mod tests {
     fn rigs_are_sane() {
         for kind in KINDS {
             let rig = build(kind);
-            assert!(rig.triangle_count() > 300 && rig.triangle_count() < 9000, "{kind:?}: {}", rig.triangle_count());
+            assert!(rig.triangle_count() > 300 && rig.triangle_count() < 12000, "{kind:?}: {}", rig.triangle_count());
             for (i, p) in rig.parts.iter().enumerate() {
                 assert!(p.parent.map_or(true, |q| q < i), "{kind:?} part {i} parent order");
                 assert!(p.set.get(UL::Ink).hull && (p.name == "whip" || !p.set.get(UL::Ink).is_empty()), "{kind:?} {} has ink", p.name);

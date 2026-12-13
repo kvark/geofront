@@ -580,6 +580,17 @@ fn raster_fs(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
         let grain = fract(sin(dot(input.clip_pos.xy, vec2<f32>(12.9898, 78.233))) * 43758.5453) - 0.5;
         graded = graded + vec3<f32>(1.0, 0.7, 0.4) * grain * 0.05 * (0.4 + graded.r);
     }
+    // Screen-door alpha for smoke (render/fx.rs): tint alpha 2 + opacity.
+    // Done last so the derivative-using code above stays uniform.
+    if (draw_params.base_color_factor.a > 1.5) {
+        var bayer = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+        let bx = u32(input.clip_pos.x) & 3u;
+        let by = u32(input.clip_pos.y) & 3u;
+        let opacity = clamp(draw_params.base_color_factor.a - 2.0, 0.0, 1.0);
+        if (opacity <= (bayer[by * 4u + bx] + 0.5) / 16.0) {
+            discard;
+        }
+    }
     return vec4<f32>(encode_surface_color(graded, frame_params.settings.y > 0.5), 1.0);
 }
 

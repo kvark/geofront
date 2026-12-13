@@ -24,7 +24,7 @@ use crate::procgen::{Mesh, Rng, Surf};
 pub const FX_TAG: f32 = 0.2;
 const HIDE: Vec3 = Vec3::new(0.0, -500.0, 0.0);
 
-const PUFF_R: [f32; 4] = [0.3, 0.52, 0.8, 1.12];
+const PUFF_R: [f32; 4] = [0.35, 0.62, 0.95, 1.35];
 const FLAME_R: [f32; 2] = [0.2, 0.36];
 const CHUNK_R: [f32; 2] = [0.13, 0.24];
 const HEX_R: [f32; 4] = [0.7, 1.15, 1.65, 2.2];
@@ -101,7 +101,7 @@ fn ring(m: &mut Mesh, sides: usize, r: f32, band: f32, u: Vec3, v: Vec3, phase: 
 fn build_models(engine: &mut blade_engine::Engine) -> Vec<ModelHandle> {
     let mut out = Vec::with_capacity(POOLS);
     let mut add = |engine: &mut blade_engine::Engine, name: &str, spec: MatSpec, mesh: Mesh| {
-        let flat = spec.roughness > 0.95;
+        let flat = spec.roughness > 0.93;
         let mut g = geometry(name, spec, &mesh);
         if flat {
             // Self-lit FX cast no shadow (shadow pass culls flagged verts).
@@ -126,7 +126,8 @@ fn build_models(engine: &mut blade_engine::Engine) -> Vec<ModelHandle> {
     for (i, r) in PUFF_R.iter().enumerate() {
         let mut m = Mesh::default();
         m.sphere(Vec3::ZERO, *r, 4, 7, Surf::Plain, 0.5);
-        add(engine, &format!("fx-puff-{i}"), matte([0.3, 0.28, 0.29], 0.9), m);
+        // Light, warm-grey wisps; screen-door alpha fades them (see raster.wgsl).
+        add(engine, &format!("fx-puff-{i}"), MatSpec { color: [0.74, 0.66, 0.62, 1.0], metalness: 0.0, roughness: 0.94, emissive: [0.0; 3] }, m);
     }
     for (i, r) in FLAME_R.iter().enumerate() {
         let mut m = Mesh::default();
@@ -170,7 +171,10 @@ fn build_models(engine: &mut blade_engine::Engine) -> Vec<ModelHandle> {
     let mut m = Mesh::default();
     m.cuboid(Vec3::new(-0.05, 0.0, -0.2), Vec3::new(0.05, PILLAR_H, 0.2), Surf::Lamp, 0.5);
     m.cuboid(Vec3::new(-0.05, BAR_Y - 0.13, -BAR_HALF), Vec3::new(0.05, BAR_Y + 0.13, BAR_HALF), Surf::Lamp, 0.5);
-    add(engine, "fx-cross", glow([3.4, 0.95, 0.9]), m);
+    // Halo plates peek out around the rim so the edge glows past it.
+    m.cuboid(Vec3::new(-0.03, 0.0, -0.55), Vec3::new(0.03, PILLAR_H, 0.55), Surf::Lamp, 0.5);
+    m.cuboid(Vec3::new(-0.03, BAR_Y - 0.4, -BAR_HALF - 0.3), Vec3::new(0.03, BAR_Y + 0.4, BAR_HALF + 0.3), Surf::Lamp, 0.5);
+    add(engine, "fx-cross", glow([6.0, 0.45, 0.8]), m);
     for (i, r) in BLINK_R.iter().enumerate() {
         let mut m = Mesh::default();
         m.sphere(Vec3::ZERO, *r, 3, 6, Surf::Lamp, 0.5);
@@ -179,10 +183,10 @@ fn build_models(engine: &mut blade_engine::Engine) -> Vec<ModelHandle> {
     let mut m = Mesh::default();
     m.cuboid(Vec3::new(-0.1, 0.0, -0.065), Vec3::new(0.1, PILLAR_H + 0.4, 0.065), Surf::Lamp, 0.5);
     m.cuboid(Vec3::new(-0.1, BAR_Y - 0.05, -BAR_HALF - 0.2), Vec3::new(0.1, BAR_Y + 0.05, BAR_HALF + 0.2), Surf::Lamp, 0.5);
-    add(engine, "fx-cross-core", glow([6.5, 5.6, 5.0]), m);
+    add(engine, "fx-cross-core", glow([30.0, 26.0, 22.0]), m);
     let mut m = Mesh::default();
     m.sphere(Vec3::ZERO, 1.5, 5, 8, Surf::Lamp, 0.5);
-    add(engine, "fx-flash", glow([6.0, 4.4, 3.6]), m);
+    add(engine, "fx-flash", glow([14.0, 10.0, 8.0]), m);
     out
 }
 
@@ -530,9 +534,10 @@ impl Fx {
                 }
                 Kind::Chunk => self.place(engine, Shape::Chunk(p.size), p.pos, p.rot, [1.0, 1.0, 1.0, 1.0]),
                 Kind::Puff => {
-                    // Dark and oily at the source, greying as it climbs.
-                    let g = p.tint[0] * (1.0 + 1.3 * k);
-                    self.place(engine, Shape::Puff(p.size), p.pos, p.rot, [g * 1.05, g, g * 1.02, 1.0]);
+                    // Wisps: soft in, long fade out, darker near the fire.
+                    let g = 0.55 + 0.5 * p.tint[0] + 0.5 * k;
+                    let opacity = 0.62 * (1.0 - k).powf(1.4) * (k * 9.0).min(1.0);
+                    self.place(engine, Shape::Puff(p.size), p.pos, p.rot, [g * 1.04, g, g * 0.98, 2.0 + opacity]);
                 }
                 Kind::Flame => {
                     let f = 1.0 - k;
@@ -582,7 +587,8 @@ impl Fx {
             };
             let flick = 1.0 + 0.12 * (a * 47.0).sin();
             let heat = if a < 1.5 { 1.0 } else { 1.0 - (a - 1.5) / (BLAST_SECS - 1.5) };
-            let rim = [1.3 * flick * heat + 0.2, (0.5 * heat + 0.1) * flick, (0.55 * heat + 0.1) * flick, FX_TAG];
+            let q = flick * heat + 0.15;
+            let rim = [q, q, q * 1.1, FX_TAG];
             self.place(engine, Shape::Cross, b.pos + Vec3::Y * y, b.rot, rim);
             let w = (1.15 * flick * heat + 0.15).max(0.0);
             self.place(engine, Shape::CrossCore, b.pos + Vec3::Y * y, b.rot, [w, w * 0.96, w * 0.92, FX_TAG]);
