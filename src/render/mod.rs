@@ -2,6 +2,7 @@
 //! Quaternius skinned GLB mechs (Idle/Walk/Punch/Death), street/hangar lights.
 
 mod skyline;
+mod units;
 
 use std::collections::HashMap;
 
@@ -197,7 +198,11 @@ enum MechClip {
 }
 
 struct MechVisual {
-    handle: blade_engine::ObjectHandle,
+    rig: units::UnitRig,
+    /// Seconds, per-unit phase (idle sway).
+    t: f32,
+    /// Smoothed 0..1 walking amount for the walk cycle.
+    moving: f32,
     /// Cached at spawn so attack lights/tints know Angel vs mech language.
     alien: Option<AlienKind>,
     pos: Vec3,
@@ -222,8 +227,6 @@ struct MechVisual {
     /// Seconds since death lock; used to freeze the last pose.
     death_age: f32,
     death_frozen: bool,
-    /// George inserts Tall clips, so Walk is 16 instead of 15.
-    walk_index: usize,
 }
 
 struct PendingHit {
@@ -313,7 +316,7 @@ impl Arena {
 
     pub fn clear(&mut self, engine: &mut blade_engine::Engine) {
         for vis in self.visuals.values() {
-            engine.remove_object(vis.handle);
+            vis.rig.remove(engine);
         }
         self.visuals.clear();
         self.pending_hits.clear();
@@ -759,8 +762,6 @@ impl Arena {
             let Some(vis) = self.visuals.get_mut(&mech.id) else {
                 continue;
             };
-            // Bind skinned clips once GLB cooks finish (safe to call every frame).
-            engine.ensure_animation_models(vis.handle);
             // Wrecks stay on the tile — a slight slump, not a fall-through.
             let target = if mech.destroyed {
                 cell_to_world(mech.position) + Vec3::Y * -0.18
@@ -839,16 +840,20 @@ impl Arena {
             };
             let pos = vis.pos + Vec3::Y * bob_y + vis.punch_dir * lean + knock;
             let q = Quat::from_rotation_y(vis.yaw);
-            engine.teleport_object(
-                vis.handle,
-                blade_engine::Transform {
-                    position: pos.into(),
-                    orientation: mint::Quaternion {
-                        s: q.w,
-                        v: [q.x, q.y, q.z].into(),
-                    },
-                },
-            );
+            let _ = q;
+            vis.t += dt;
+            let walking = !mech.destroyed && dist > 0.08;
+            vis.moving += ((if walking { 1.0 } else { 0.0 }) - vis.moving) * (1.0 - (-14.0 * dt).exp());
+            let anim = crate::procgen::units::Anim {
+                t: vis.t,
+                walk: vis.bob,
+                moving: vis.moving,
+                wind: if vis.telegraph > 0.0 { 1.0 - vis.telegraph / vis.telegraph_duration.max(0.01) } else { 0.0 },
+                strike: if vis.punch > 0.0 { 1.0 - vis.punch / vis.punch_duration.max(0.01) } else { -1.0 },
+                hit: if vis.hit > 0.0 { impact_envelope(vis.hit, vis.hit_duration) } else { 0.0 },
+                dead: if vis.death_locked { (vis.death_age / 1.1).min(1.0) } else { 0.0 },
+            };
+            vis.rig.update(engine, pos, vis.yaw, &anim);
 
             let pulse = if mech.id == selected && !mech.destroyed {
                 1.0 + 0.08 * (vis.bob * 0.35).sin().abs()
@@ -895,7 +900,7 @@ impl Arena {
                 tint[1] = (tint[1] + 2.4 * flash).min(4.4);
                 tint[2] = (tint[2] + 1.1 * flash).min(3.2);
             }
-            engine.set_color_tint(vis.handle, tint);
+            vis.rig.tint(engine, tint);
 
             if mech.destroyed {
                 if !vis.death_locked {
@@ -1620,29 +1625,6 @@ fn spawn_underground_facility(engine: &mut blade_engine::Engine) -> Vec<blade_en
     handles
 }
 
-fn mech_glb_path(mech: &Mech) -> &'static str {
-    match mech.alien {
-        Some(AlienKind::Mass) => "models/mechs/George.glb",
-        Some(AlienKind::Splinter) => "models/mechs/Leela.glb",
-        None => match (mech.team, mech.id % 2) {
-            (Team::Player, 0) => "models/mechs/Stan.glb",
-            (Team::Player, _) => "models/mechs/Mike.glb",
-            (Team::Enemy, 0) => "models/mechs/George.glb",
-            (Team::Enemy, _) => "models/mechs/Leela.glb",
-        },
-    }
-}
-
-fn mech_scale(mech: &Mech) -> f32 {
-    // Quaternius pack is authored at ~7m; 0.4 puts player feet on a 2-unit cell.
-    // Angels exaggerate presence without new meshes: Mass bulk, Splinter spindly.
-    match mech.alien {
-        Some(AlienKind::Mass) => 0.68,
-        Some(AlienKind::Splinter) => 0.28,
-        None => 0.4,
-    }
-}
-
 /// color_tint alpha marking an Angel for the shader overlay.
 const ANGEL_TAG: f32 = 0.5;
 
@@ -1653,22 +1635,12 @@ fn mech_tint(mech: &Mech, pulse: f32) -> [f32; 4] {
     // Peaks stay under ~1.7; the shader now tints emissive to match.
     match mech.alien {
         // Alpha 0.5 tags Angels for raster.wgsl (light outline, not ink).
-        Some(AlienKind::Mass) => [1.65 * pulse, 0.12 * pulse, 0.10 * pulse, ANGEL_TAG],
-        Some(AlienKind::Splinter) => [0.95 * pulse, 0.22 * pulse, 1.70 * pulse, ANGEL_TAG],
+        Some(AlienKind::Mass) => [pulse, pulse, pulse, ANGEL_TAG],
+        Some(AlienKind::Splinter) => [pulse, pulse, pulse, ANGEL_TAG],
         None => match mech.team {
             Team::Player => [0.20 * pulse, 0.48 * pulse, 1.15 * pulse, 1.0],
             Team::Enemy => [1.42 * pulse, 0.28, 0.16, 1.0],
         },
-    }
-}
-
-fn clip_index(clip: MechClip, walk_index: usize) -> usize {
-    match clip {
-        MechClip::Idle => 5,
-        MechClip::Walk => walk_index,
-        MechClip::Punch => 10,
-        MechClip::Death => 1,
-        MechClip::Hit => 3,
     }
 }
 
@@ -1687,66 +1659,32 @@ fn set_clip(
 }
 
 fn set_clip_with_speed(
-    engine: &mut blade_engine::Engine,
+    _engine: &mut blade_engine::Engine,
     vis: &mut MechVisual,
     clip: MechClip,
-    looping: bool,
-    speed: f32,
+    _looping: bool,
+    _speed: f32,
 ) {
     if vis.death_locked && clip != MechClip::Death {
         return;
     }
-    // Sticky clips: skip no-op. Punch may re-fire from the start on a new attack.
-    if vis.clip == clip && !matches!(clip, MechClip::Punch) {
-        return;
-    }
+    // The pose is computed from the timers every frame; the clip is only
+    // bookkeeping for the state machine (the rig has no skinned clips).
     vis.clip = clip;
-    let mut player = blade_engine::AnimationPlayer::new(clip_index(clip, vis.walk_index));
-    player.looping = looping;
-    player.speed = speed;
-    engine.set_animation(vis.handle, Some(player));
 }
 
-fn freeze_clip(engine: &mut blade_engine::Engine, vis: &mut MechVisual) {
-    // Re-apply Death at speed 0 so the wreck stops ticking back toward bind pose.
-    let mut player = blade_engine::AnimationPlayer::new(clip_index(MechClip::Death, vis.walk_index));
-    player.looping = false;
-    player.speed = 0.0;
-    engine.set_animation(vis.handle, Some(player));
+fn freeze_clip(_engine: &mut blade_engine::Engine, vis: &mut MechVisual) {
     vis.clip = MechClip::Death;
 }
 
 fn spawn_mech(engine: &mut blade_engine::Engine, mech: &Mech) -> MechVisual {
-    let path = mech_glb_path(mech);
-    let scale = mech_scale(mech);
     let pos = cell_to_world(mech.position);
     let yaw = mech.facing.yaw();
-    let q = Quat::from_rotation_y(yaw);
-    let handle = engine.add_object(
-        &blade_engine::config::Object {
-            name: mech.name.clone(),
-            visuals: with_outline(blade_engine::config::Visual {
-                model: path.into(),
-                scale,
-                pos: [0.0; 3].into(),
-                rot: [0.0; 3].into(),
-                front_face: blade_engine::config::FrontFace::default(),
-            }),
-            colliders: vec![],
-            additional_mass: None,
-        },
-        blade_engine::Transform {
-            position: pos.into(),
-            orientation: mint::Quaternion {
-                s: q.w,
-                v: [q.x, q.y, q.z].into(),
-            },
-        },
-        blade_engine::DynamicInput::SetPosition,
-    );
-    let walk_index = if path.contains("George") { 16 } else { 15 };
-    let vis = MechVisual {
-        handle,
+    let rig = units::UnitRig::spawn(engine, units::kind_for(mech), &mech.name, pos, yaw);
+    MechVisual {
+        rig,
+        t: mech.id as f32 * 1.7,
+        moving: 0.0,
         alien: mech.alien,
         pos,
         yaw,
@@ -1761,16 +1699,11 @@ fn spawn_mech(engine: &mut blade_engine::Engine, mech: &Mech) -> MechVisual {
         hit_duration: 0.48,
         punch_dir: Vec3::Z,
         hit_dir: Vec3::Z,
-        clip: MechClip::Hit, // force the first set_clip to apply Idle
+        clip: MechClip::Idle,
         death_locked: false,
         death_age: 0.0,
         death_frozen: false,
-        walk_index,
-    };
-    // Defer Idle bind until after `Engine::update` flushes GLB cooks; binding here
-    // races cooking and leaves animation_model unset (permanent T-pose).
-    // `clip: Hit` forces the first tick's set_clip to apply Idle.
-    vis
+    }
 }
 
 fn frame_camera(eye: Vec3, focus: Vec3, fov_y: f32) -> blade_engine::FrameCamera {

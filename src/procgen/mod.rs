@@ -10,6 +10,7 @@
 //! channel (see [Surf]) and the shader picks a procedural look from it.
 
 pub mod skyline;
+pub mod units;
 
 use std::collections::HashMap;
 
@@ -27,6 +28,8 @@ pub enum Surf {
     Plain,
     /// Self-lit (beacons, hazard lamps, city lights): flat emissive.
     Lamp,
+    /// Unit (mech / Angel) armour: lit like a unit, never a façade.
+    Unit,
 }
 
 impl Surf {
@@ -36,6 +39,7 @@ impl Surf {
             Surf::Glass => 2.0,
             Surf::Plain => 3.0,
             Surf::Lamp => 4.0,
+            Surf::Unit => 5.0,
         }
     }
 }
@@ -267,10 +271,123 @@ impl Mesh {
         }
     }
 
+    /// Convex solid: the hull of 'pts' (4..~14 points), flat faces. Brute
+    /// force over point triples is fine at armour-plate sizes.
+    pub fn convex(&mut self, pts: &[Vec3], surf: Surf, seed: f32) {
+        let n = pts.len();
+        let eps = 1e-4;
+        let mut seen: Vec<Vec<usize>> = Vec::new();
+        for i in 0..n {
+            for j in i + 1..n {
+                for k in j + 1..n {
+                    let mut nrm = (pts[j] - pts[i]).cross(pts[k] - pts[i]);
+                    if nrm.length_squared() < 1e-10 {
+                        continue;
+                    }
+                    nrm = nrm.normalize();
+                    let d = nrm.dot(pts[i]);
+                    let (mut above, mut below) = (false, false);
+                    for p in pts {
+                        let s = nrm.dot(*p) - d;
+                        above |= s > eps;
+                        below |= s < -eps;
+                    }
+                    if above && below {
+                        continue;
+                    }
+                    if above {
+                        nrm = -nrm; // all points on the +side: outward is -n
+                    }
+                    let d = nrm.dot(pts[i]);
+                    let mut face: Vec<usize> = (0..n).filter(|&q| (nrm.dot(pts[q]) - d).abs() <= eps).collect();
+                    face.sort_unstable();
+                    if seen.contains(&face) {
+                        continue;
+                    }
+                    seen.push(face.clone());
+                    let c = face.iter().map(|&q| pts[q]).sum::<Vec3>() / face.len() as f32;
+                    let u = (pts[face[0]] - c).normalize_or_zero();
+                    let v = nrm.cross(u);
+                    face.sort_by(|&a, &b| {
+                        let ang = |q: usize| (pts[q] - c).dot(v).atan2((pts[q] - c).dot(u));
+                        ang(a).partial_cmp(&ang(b)).unwrap_or(std::cmp::Ordering::Equal)
+                    });
+                    let base = self.verts.len() as u32;
+                    for &q in &face {
+                        self.verts.push(Vert { pos: pts[q], normal: nrm, surf, seed });
+                    }
+                    for t in 1..face.len() as u32 - 1 {
+                        self.indices.extend_from_slice(&[base, base + t, base + t + 1]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Box centred on 'c' with half extents 'h'.
+    pub fn block(&mut self, c: Vec3, h: Vec3, surf: Surf, seed: f32) {
+        self.cuboid(c - h, c + h, surf, seed);
+    }
+
+    /// Tapered rectangular limb from a to b; 'wa'/'wb' are half extents
+    /// (side, depth) of the end sections.
+    pub fn limb(&mut self, a: Vec3, b: Vec3, wa: Vec2, wb: Vec2, surf: Surf, seed: f32) {
+        let axis = (b - a).normalize_or_zero();
+        if axis == Vec3::ZERO {
+            return;
+        }
+        let side = (Vec3::X - axis * axis.dot(Vec3::X)).try_normalize().unwrap_or(Vec3::Z);
+        let depth = axis.cross(side);
+        let mut pts = Vec::with_capacity(8);
+        for (p, w) in [(a, wa), (b, wb)] {
+            for (sx, sz) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                pts.push(p + side * (sx * w.x) + depth * (sz * w.y));
+            }
+        }
+        self.convex(&pts, surf, seed);
+    }
+
+    /// Pyramid: quad base around 'base' (half extents hu/hv along u/v) and a tip.
+    pub fn spike(&mut self, base: Vec3, tip: Vec3, hu: Vec3, hv: Vec3, surf: Surf, seed: f32) {
+        self.convex(&[base + hu + hv, base + hu - hv, base - hu - hv, base - hu + hv, tip], surf, seed);
+    }
+
+    /// Smooth UV sphere (cores, joints).
+    pub fn sphere(&mut self, c: Vec3, r: f32, rings: usize, sectors: usize, surf: Surf, seed: f32) {
+        let base = self.verts.len() as u32;
+        for i in 0..=rings {
+            let phi = i as f32 / rings as f32 * std::f32::consts::PI;
+            for j in 0..sectors {
+                let th = j as f32 / sectors as f32 * std::f32::consts::TAU;
+                let n = Vec3::new(phi.sin() * th.cos(), phi.cos(), phi.sin() * th.sin());
+                self.verts.push(Vert { pos: c + n * r, normal: n, surf, seed });
+            }
+        }
+        let s = sectors as u32;
+        for i in 0..rings as u32 {
+            for j in 0..s {
+                let (a, b) = (base + i * s + j, base + i * s + (j + 1) % s);
+                let (c2, d) = (base + (i + 1) * s + j, base + (i + 1) * s + (j + 1) % s);
+                self.indices.extend_from_slice(&[a, c2, b, b, c2, d]);
+            }
+        }
+    }
+
+    /// Move every vertex (part-local re-centring).
+    pub fn translate(&mut self, by: Vec3) {
+        for v in &mut self.verts {
+            v.pos += by;
+        }
+    }
+
     /// Welded, smoothed copy for the inverted-hull ink pass. Faces of a box
     /// push apart when extruded along their own normals and leave open
     /// corners; averaging by position keeps the shell closed.
     pub fn to_hull(&self) -> Mesh {
+        self.to_hull_surf(Surf::Plain)
+    }
+
+    pub fn to_hull_surf(&self, surf: Surf) -> Mesh {
         let key = |p: Vec3| ((p.x * 500.0).round() as i32, (p.y * 500.0).round() as i32, (p.z * 500.0).round() as i32);
         let mut acc: HashMap<(i32, i32, i32), Vec3> = HashMap::new();
         for v in &self.verts {
@@ -281,7 +398,7 @@ impl Mesh {
             .iter()
             .map(|v| Vert {
                 normal: acc[&key(v.pos)].normalize_or_zero(),
-                surf: Surf::Plain,
+                surf,
                 ..*v
             })
             .collect();
