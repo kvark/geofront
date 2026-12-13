@@ -73,6 +73,38 @@ impl Magi {
         }
     }
 
+    /// Global egui theme matching the HUD: amber-on-black, square frames.
+    pub fn theme() -> egui::Visuals {
+        let mut v = egui::Visuals::dark();
+        let ink = Color32::from_rgb(10, 7, 4);
+        v.panel_fill = ink;
+        v.window_fill = ink;
+        v.extreme_bg_color = Color32::from_rgb(4, 3, 2);
+        v.faint_bg_color = Color32::from_rgb(22, 14, 6);
+        v.window_stroke = st(1.2, AMBER_DIM);
+        v.window_corner_radius = egui::CornerRadius::ZERO;
+        v.menu_corner_radius = egui::CornerRadius::ZERO;
+        v.selection.bg_fill = with_alpha(AMBER, 0.45);
+        v.selection.stroke = st(1.0, AMBER);
+        v.hyperlink_color = AMBER;
+        let w = &mut v.widgets;
+        w.noninteractive.bg_stroke = st(1.0, AMBER_DIM);
+        w.noninteractive.fg_stroke = st(1.0, Color32::from_rgb(222, 200, 170));
+        for (ws, fill, stroke) in [
+            (&mut w.inactive, Color32::from_rgb(34, 20, 6), AMBER_DIM),
+            (&mut w.hovered, Color32::from_rgb(60, 34, 8), AMBER),
+            (&mut w.active, Color32::from_rgb(90, 48, 8), AMBER),
+            (&mut w.open, Color32::from_rgb(60, 34, 8), AMBER),
+        ] {
+            ws.bg_fill = fill;
+            ws.weak_bg_fill = fill;
+            ws.bg_stroke = st(1.0, stroke);
+            ws.corner_radius = egui::CornerRadius::same(1);
+        }
+        w.noninteractive.corner_radius = egui::CornerRadius::ZERO;
+        v
+    }
+
     /// A strike landed (CombatFx::Strike): start its cut-in.
     pub fn strike(&mut self, mission: &Mission, attacker: u32, target: u32, limb: LimbKind) {
         self.cutin.strike(mission, attacker, target, limb);
@@ -183,7 +215,12 @@ impl Magi {
     }
 
     fn tags(&self, p: &Painter, mission: &Mission, screen: Rect, player: u32, enemy: u32, s: f32) {
-        for m in mission.mechs.iter().filter(|m| !m.destroyed) {
+        // Tags go up and to the right of the head on a leader line; a tag
+        // that would overlap one already placed climbs until it is clear.
+        let mut placed: Vec<Rect> = Vec::new();
+        let mut order: Vec<_> = mission.mechs.iter().filter(|m| !m.destroyed).collect();
+        order.sort_by_key(|m| (m.team != Team::Player, m.id));
+        for m in order {
             let angel = m.alien.is_some();
             let top = if m.team == Team::Player { 4.2 } else { 4.6 };
             let Some(anchor) = self.project(screen, cell_to_world(m.position) + Vec3::Y * top) else {
@@ -198,17 +235,25 @@ impl Magi {
                 ORANGE
             };
             let col = if selected { col } else { with_alpha(col, 0.7) };
-            let elbow = anchor + Vec2::new(14.0, -16.0) * s;
-            let tip = elbow + Vec2::new(10.0 * s, 0.0);
-            p.line_segment([anchor, elbow], st(1.2, col));
-            p.line_segment([elbow, tip], st(1.2, col));
-            p.circle_filled(anchor, 2.2 * s, col);
             let (title, sub) = tag_text(mission, m);
             let size = 13.0 * s;
             let tg = p.layout_no_wrap(title.clone(), FontId::proportional(size), col);
             let w = tg.size().x * 0.8 + 26.0 * s;
             let h = 17.0 * s;
+            let mut elbow = anchor + Vec2::new(18.0, -38.0) * s;
+            for _ in 0..6 {
+                let probe = Rect::from_min_size(Pos2::new(elbow.x + 10.0 * s, elbow.y - h * 0.5), Vec2::new(w, h + 12.0 * s)).expand(3.0 * s);
+                if !placed.iter().any(|r| r.intersects(probe)) {
+                    break;
+                }
+                elbow.y -= h + 16.0 * s;
+            }
+            let tip = elbow + Vec2::new(10.0 * s, 0.0);
+            p.line_segment([anchor, elbow], st(1.2, col));
+            p.line_segment([elbow, tip], st(1.2, col));
+            p.circle_filled(anchor, 2.2 * s, col);
             let r = Rect::from_min_size(Pos2::new(tip.x, tip.y - h * 0.5), Vec2::new(w, h));
+            placed.push(Rect::from_min_size(r.min, Vec2::new(w, h + 12.0 * s)));
             frame(p, hex_tag(r), INK, st(if selected { 1.6 } else { 1.0 }, col));
             condensed(p, r.center(), Align2::CENTER_CENTER, &title, size, 0.8, 1, col);
             p.text(
@@ -236,11 +281,11 @@ impl Magi {
     }
 
     fn magi_panel(&self, p: &Painter, view: Rect, votes: &[Vote; 3], mission: &Mission, s: f32) {
-        let bw = 74.0 * s;
+        let bw = 82.0 * s;
         let bh = 40.0 * s;
         let gap = 4.0 * s;
         let origin = view.min + Vec2::new(10.0, 10.0) * s;
-        let outer = Rect::from_min_size(origin, Vec2::new(bw * 2.0 + gap * 3.0 + 26.0 * s, bh * 2.0 + 62.0 * s));
+        let outer = Rect::from_min_size(origin, Vec2::new(bw * 2.0 + gap * 3.0 + 26.0 * s, bh * 2.0 + 56.0 * s));
         frame(p, octagon(outer, 10.0 * s), INK, st(1.2, AMBER_DIM));
         condensed(p, outer.min + Vec2::new(10.0 * s, 4.0 * s), Align2::LEFT_TOP, "MAGI  SYSTEM", 13.0 * s, 0.78, 1, AMBER);
         p.text(
@@ -254,9 +299,9 @@ impl Magi {
         let top = outer.min.y + 22.0 * s;
         // MELCHIOR-1 lower right, BALTHASAR-2 top centre, CASPER-3 lower left.
         let rects = [
-            Rect::from_min_size(Pos2::new(cx + gap * 0.5, top + bh * 0.62), Vec2::new(bw, bh)),
-            Rect::from_min_size(Pos2::new(cx - bw * 0.5, top), Vec2::new(bw, bh * 0.58)),
-            Rect::from_min_size(Pos2::new(cx - gap * 0.5 - bw, top + bh * 0.62), Vec2::new(bw, bh)),
+            Rect::from_min_size(Pos2::new(cx + gap * 0.5, top + bh + gap), Vec2::new(bw, bh)),
+            Rect::from_min_size(Pos2::new(cx - bw * 0.5, top), Vec2::new(bw, bh)),
+            Rect::from_min_size(Pos2::new(cx - gap * 0.5 - bw, top + bh + gap), Vec2::new(bw, bh)),
         ];
         for (v, r) in votes.iter().zip(rects) {
             let (fill, ink) = match v.ok {
@@ -280,17 +325,9 @@ impl Magi {
                 condensed(p, r.center_bottom() - Vec2::new(0.0, 1.0 * s), Align2::CENTER_BOTTOM, verdict, 12.0 * s, 0.72, 1, ink);
             }
         }
-        // BALTHASAR's box is short, so its readout sits under the row.
         let yes = votes.iter().filter(|v| v.ok == Some(true)).count();
         let voting = votes.iter().any(|v| v.ok.is_some());
-        let res_y = top + bh * 1.62 + 6.0 * s;
-        p.text(
-            Pos2::new(cx, res_y),
-            Align2::CENTER_TOP,
-            format!("BALTHASAR: {}", votes[1].line),
-            FontId::monospace(8.0 * s),
-            AMBER_DIM,
-        );
+        let res_y = top + bh * 2.0 + gap + 1.0 * s;
         let (txt, col) = if !voting {
             ("RESOLUTION  PENDING".to_string(), AMBER)
         } else if yes >= 2 {
@@ -298,7 +335,7 @@ impl Magi {
         } else {
             (format!("ATTACK DENIED  {yes}/3"), RED)
         };
-        condensed(p, Pos2::new(cx, res_y + 11.0 * s), Align2::CENTER_TOP, &txt, 14.0 * s, 0.76, 1, col);
+        condensed(p, Pos2::new(cx, res_y), Align2::CENTER_TOP, &txt, 14.0 * s, 0.76, 1, col);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -487,7 +524,7 @@ fn votes(mission: &Mission, player: u32, enemy: u32, limb: LimbKind) -> [Vote; 3
         v[2].line = format!("AT FIELD {}/{}", t.at_field, t.at_field_max());
     } else {
         v[2].ok = Some(true);
-        v[2].line = format!("{dmg:.0} > {limb}");
+        v[2].line = format!("DMG {dmg:.0} · {}", limb.to_string().to_uppercase());
     }
     v
 }

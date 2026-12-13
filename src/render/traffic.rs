@@ -121,21 +121,21 @@ fn build(engine: &mut blade_engine::Engine) -> Models {
     // one behind (tail), flat on the road so the elevated camera sees them.
     let mut ahead = Mesh::default();
     ahead.quad(
-        [Vec3::new(-0.6, 0.05, 0.3), Vec3::new(0.6, 0.05, 0.3), Vec3::new(1.3, 0.05, 6.0), Vec3::new(-1.3, 0.05, 6.0)],
+        [Vec3::new(-1.0, 0.05, 0.3), Vec3::new(1.0, 0.05, 0.3), Vec3::new(2.4, 0.05, 10.0), Vec3::new(-2.4, 0.05, 10.0)],
         Vec3::Y,
         Surf::Lamp,
         0.5,
     );
     let mut behind = Mesh::default();
     behind.quad(
-        [Vec3::new(-0.6, 0.05, -2.6), Vec3::new(0.6, 0.05, -2.6), Vec3::new(0.6, 0.05, -0.3), Vec3::new(-0.6, 0.05, -0.3)],
+        [Vec3::new(-1.1, 0.05, -4.5), Vec3::new(1.1, 0.05, -4.5), Vec3::new(1.1, 0.05, -0.3), Vec3::new(-1.1, 0.05, -0.3)],
         Vec3::Y,
         Surf::Lamp,
         0.5,
     );
     let mut glow = vec![
-        geometry("car-glow-head", flat([5.0, 3.6, 1.5]), &ahead),
-        geometry("car-glow-tail", flat([4.0, 0.3, 0.15]), &behind),
+        geometry("car-glow-head", flat([10.0, 7.2, 3.0]), &ahead),
+        geometry("car-glow-tail", flat([9.0, 0.6, 0.3]), &behind),
     ];
     glow.iter_mut().for_each(mark_unlit);
     Models {
