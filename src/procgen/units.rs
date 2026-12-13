@@ -890,7 +890,7 @@ mod tests {
     fn rigs_are_sane() {
         for kind in KINDS {
             let rig = build(kind);
-            assert!(rig.triangle_count() > 300 && rig.triangle_count() < 12000, "{kind:?}: {}", rig.triangle_count());
+            assert!(rig.triangle_count() > 300 && rig.triangle_count() < 9000, "{kind:?}: {}", rig.triangle_count());
             for (i, p) in rig.parts.iter().enumerate() {
                 assert!(p.parent.map_or(true, |q| q < i), "{kind:?} part {i} parent order");
                 assert!(p.set.get(UL::Ink).hull && (p.name == "whip" || !p.set.get(UL::Ink).is_empty()), "{kind:?} {} has ink", p.name);

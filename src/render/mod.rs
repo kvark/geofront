@@ -316,7 +316,7 @@ impl Arena {
         let overview = mode == ViewMode::CitySurface;
         let beacons = if sky.is_some() { skyline::Skyline::beacon_points(if overview { 5.0 } else { 9.0 }, if overview { 70 } else { 36 }) } else { Vec::new() };
         Self {
-            traffic: sky.is_some().then(|| traffic::Traffic::spawn(engine)),
+            traffic: sky.is_some().then(|| traffic::Traffic::spawn(engine, overview)),
             fx: fx::Fx::spawn(engine, beacons, overview),
             kind: mode,
             visuals,
@@ -564,9 +564,6 @@ impl Arena {
             });
         };
 
-        // Clock for the shader's window flicker: a far-away light whose
-        // intensity carries the time (slot 0, no visible contribution).
-        push(&mut lights, [0.0, -4000.0, 0.0], [1.0, 0.0, 0.0], self.fx.clock(), 0.01);
         match self.kind {
             ViewMode::CityUnderground => {
                 // Hangar, halls and rooms, plus two warm washes from the
@@ -582,6 +579,9 @@ impl Arena {
                     push(&mut lights, pos, [1.0, 0.6, 0.28], 85.0, 15.0);
                 }
                 push(&mut lights, [0.0, 16.0, 6.0], [1.0, 0.55, 0.22], 3200.0, 30.0);
+                // Cool key over the central hangar: a pale blue rim against
+                // the amber so the base reads clearly in the murk.
+                push(&mut lights, [-9.0, 13.0, -9.0], [0.6, 0.8, 1.0], 5200.0, 36.0);
             }
             ViewMode::CitySurface | ViewMode::Battle => {
                 // Warm sodium + cool neon accents. Budget: 2 sodium + 1 neon
@@ -716,6 +716,14 @@ impl Arena {
                     push(&mut lights, [p.x, 0.6, p.z], [1.0, 0.28, 0.1], 18.0, 4.0);
                 }
             }
+        }
+
+        // Clock for the shader's window flicker: a far-away light whose
+        // intensity carries the time. It only takes a spare slot after every
+        // real light, never one a real light needs; the shader reads it from
+        // the last slot.
+        if lights.len() < blade_render::MAX_LOCAL_LIGHTS {
+            push(&mut lights, [0.0, -4000.0, 0.0], [1.0, 0.0, 0.0], self.fx.clock(), 0.01);
         }
 
         // Reuse handles when the count is stable; otherwise recreate.

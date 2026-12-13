@@ -537,8 +537,11 @@ fn raster_fs(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
     window_col *= lit * (0.55 + 0.55 * h2);
     // Subtle life: a slow shimmer on every lit pane, and now and then an
     // office (one pane in ten) switches off for a few seconds. The clock is
-    // carried in light slot 0 (see Arena::sync_lights).
-    let tclk = light_params.lights[0].intensity.x;
+    // carried by a dummy light in the last slot when one is spare (see
+    // Arena::sync_lights); without it the windows just hold still.
+    let n_lights = min(u32(light_params.count_seed.x), MAX_LOCAL_LIGHTS);
+    let clk_light = light_params.lights[max(n_lights, 1u) - 1u];
+    let tclk = select(0.0, clk_light.intensity.x, n_lights > 0u && clk_light.position_range.w < 0.02);
     let shimmer = 0.9 + 0.1 * sin(tclk * (1.3 + h * 2.7) + h2 * 40.0);
     let office_off = step(0.9, h2) * step(0.8, fract(tclk * 0.09 + h * 17.0));
     window_col *= shimmer * (1.0 - 0.75 * office_off);

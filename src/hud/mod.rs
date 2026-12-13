@@ -252,7 +252,7 @@ impl Magi {
             let pulse = if v.ok == Some(false) && (self.clock * 2.5).fract() < 0.25 { 0.6 } else { 1.0 };
             frame(p, octagon(r, 6.0 * s), with_alpha(fill, pulse), st(1.4, AMBER));
             let label = format!("{}-{}", v.name, v.num);
-            condensed(p, r.center_top() + Vec2::new(0.0, 2.0 * s), Align2::CENTER_TOP, &label, 10.0 * s, 0.72, 0, ink);
+            condensed(p, r.center_top() + Vec2::new(0.0, 2.0 * s), Align2::CENTER_TOP, &label, 10.0 * s, 0.82, 1, ink);
             let verdict = match v.ok {
                 Some(true) => "APPROVE",
                 Some(false) => "DENY",
