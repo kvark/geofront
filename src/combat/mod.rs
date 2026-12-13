@@ -73,6 +73,12 @@ pub enum CombatFx {
     CoreFlash { target_id: u32 },
     /// High-sync strike cracked a visible Angel core (sharper FX).
     CoreCrack { target_id: u32 },
+    /// A strike is about to land (attack cut-in / camera push-in).
+    Strike {
+        attacker_id: u32,
+        target_id: u32,
+        limb: LimbKind,
+    },
 }
 
 #[derive(Debug)]
@@ -347,6 +353,11 @@ impl Mission {
                     }
                 }
 
+                self.pending_fx.push(CombatFx::Strike {
+                    attacker_id,
+                    target_id,
+                    limb,
+                });
                 let target = self.mech_mut(target_id).ok_or("Unknown target")?;
                 let before_limb = target.limb_ratio(limb);
                 let before_near = target.is_near_death();

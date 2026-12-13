@@ -1,0 +1,359 @@
+//! SRW-style attack cut-ins (G5). A diagonal panel slides in over speed
+//! lines with the pilot (or an Angel silhouette) and a big condensed attack
+//! name, then slides out. Triggered by the CombatFx::Strike hook and timed
+//! inside the strike window; purely presentational.
+
+use super::draw::*;
+use crate::characters::{portrait_initials, portrait_rgb};
+use crate::combat::{Grid, Mission};
+use crate::units::{AlienKind, LimbKind};
+use egui::{epaint, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Vec2};
+
+/// Length of a cut-in; the attack window is never shorter than ~1 s.
+const PLAYER_SECS: f32 = 1.05;
+const ANGEL_SECS: f32 = 0.85;
+/// Slide in / out time.
+const SLIDE: f32 = 0.16;
+
+struct Card {
+    angel: Option<AlienKind>,
+    title: String,
+    sub: String,
+    line: String,
+    pilot: String,
+    pilot_id: u32,
+}
+
+pub struct CutIn {
+    clock: f32,
+    t: f32,
+    dur: f32,
+    card: Option<Card>,
+}
+
+impl CutIn {
+    pub fn new() -> Self {
+        Self { clock: 0.0, t: 0.0, dur: 0.0, card: None }
+    }
+
+    /// Start a cut-in for "attacker strikes target at limb".
+    pub fn strike(&mut self, mission: &Mission, attacker: u32, target: u32, limb: LimbKind) {
+        let (Some(a), Some(t)) = (mission.mech(attacker), mission.mech(target)) else {
+            return;
+        };
+        let card = match a.alien {
+            Some(kind) => Card {
+                angel: Some(kind),
+                title: "ANGEL ATTACK".into(),
+                sub: format!("PATTERN BLUE  -  {}  >  {}", kind.label().to_uppercase(), t.name.to_uppercase()),
+                line: match kind {
+                    AlienKind::Splinter => "Long-range lance incoming!".into(),
+                    AlienKind::Mass => "It's closing in, brace!".into(),
+                },
+                pilot: String::new(),
+                pilot_id: 0,
+            },
+            None => {
+                let dist = Grid::manhattan(a.position, t.position);
+                let title = if dist <= 1 {
+                    "PROG KNIFE"
+                } else if dist <= 2 {
+                    "SONIC GLAIVE"
+                } else if a.id % 2 == 0 {
+                    "PALLET RIFLE"
+                } else {
+                    "POSITRON RIFLE"
+                };
+                let pilot = a.pilot_id.and_then(|id| mission.pilot(id));
+                let name = pilot.map_or("PILOT".to_string(), |p| p.name.clone());
+                let core = t.alien.is_some() && pilot.is_some_and(|p| p.can_see_core());
+                Card {
+                    angel: None,
+                    title: title.into(),
+                    sub: format!(
+                        "EVA {}  >  {}  {}{}",
+                        a.name.to_uppercase(),
+                        t.name.to_uppercase(),
+                        limb.to_string().to_uppercase(),
+                        if core { "  -  CORE SIGHTED" } else { "" }
+                    ),
+                    line: format!("{name}: \"{}!\"", title_case(title)),
+                    pilot: name,
+                    pilot_id: a.pilot_id.unwrap_or(0),
+                }
+            }
+        };
+        self.dur = if card.angel.is_some() { ANGEL_SECS } else { PLAYER_SECS };
+        self.t = 0.0;
+        self.card = Some(card);
+    }
+
+    /// 0..1 envelope for the 3D camera push-in while a cut-in runs.
+    pub fn push_in(&self) -> f32 {
+        if self.card.is_none() {
+            return 0.0;
+        }
+        let u = self.t / self.dur;
+        let k = (u / 0.3).min(1.0).min((1.0 - u) / 0.35).clamp(0.0, 1.0);
+        let k = k * k * (3.0 - 2.0 * k);
+        if self.card.as_ref().is_some_and(|c| c.angel.is_some()) { 0.6 * k } else { k }
+    }
+
+    pub fn tick(&mut self, dt: f32) {
+        self.clock = (self.clock + dt) % 600.0;
+        if self.card.is_some() {
+            self.t += dt;
+            if self.t >= self.dur {
+                self.card = None;
+            }
+        }
+    }
+
+    pub fn show(&self, p: &Painter, view: Rect, s: f32) {
+        let Some(card) = &self.card else {
+            return;
+        };
+        let angel = card.angel.is_some();
+        // Slide: from the right for the player, from the left for Angels.
+        let u_in = (self.t / SLIDE).min(1.0);
+        let u_out = ((self.t - (self.dur - SLIDE)) / SLIDE).clamp(0.0, 1.0);
+        let ease = |x: f32| 1.0 - (1.0 - x) * (1.0 - x) * (1.0 - x);
+        let side = if angel { -1.0 } else { 1.0 };
+        let shift = side * view.width() * ((1.0 - ease(u_in)) - ease(u_out) * 1.0);
+        let h = (view.height() * 0.3).clamp(120.0, 260.0);
+        let cy = view.min.y + view.height() * 0.58;
+        let slope = h * 0.28;
+        let (x0, x1) = (view.min.x - 40.0 + shift, view.max.x + 40.0 + shift);
+        let band = vec![
+            Pos2::new(x0, cy - h * 0.5 + slope),
+            Pos2::new(x1, cy - h * 0.5 - slope),
+            Pos2::new(x1, cy + h * 0.5 - slope),
+            Pos2::new(x0, cy + h * 0.5 + slope),
+        ];
+        let (bg, line_a, line_b, accent) = if angel {
+            (
+                Color32::from_rgba_premultiplied(26, 4, 22, 235),
+                Color32::from_rgb(200, 40, 90),
+                Color32::from_rgb(150, 60, 220),
+                RED,
+            )
+        } else {
+            (
+                Color32::from_rgba_premultiplied(4, 12, 30, 235),
+                Color32::from_rgb(70, 200, 255),
+                Color32::from_rgb(255, 160, 40),
+                CYAN,
+            )
+        };
+        // Darken the scene a touch so the panel pops.
+        p.rect_filled(view, 0.0, Color32::from_rgba_premultiplied(0, 0, 0, (70.0 * (1.0 - u_out)) as u8));
+        p.add(Shape::convex_polygon(band.clone(), bg, st(0.0, bg)));
+        // Speed lines, clipped to the band's bounding box and sloped with it.
+        let bb = Rect::from_min_max(Pos2::new(view.min.x, cy - h * 0.5 - slope), Pos2::new(view.max.x, cy + h * 0.5 + slope));
+        let lp = p.with_clip_rect(bb.intersect(p.clip_rect()));
+        let tilt = -2.0 * slope / (x1 - x0);
+        for i in 0..42 {
+            let fi = i as f32;
+            let r1 = hash(fi * 1.7 + 0.3);
+            let r2 = hash(fi * 3.1 + 1.9);
+            let y = cy - h * 0.48 + r1 * h * 0.96;
+            let len = view.width() * (0.12 + 0.3 * r2);
+            let speed = view.width() * (2.2 + 2.0 * r2);
+            let x = view.min.x + ((r2 * 7.0 + self.clock * speed / view.width() * side * -1.0).rem_euclid(1.3) - 0.15) * view.width();
+            let xa = x + shift * 0.4;
+            let xb = xa + len;
+            let mid = (x0 + x1) * 0.5;
+            let ya = y + (xa - mid) * tilt;
+            let yb = y + (xb - mid) * tilt;
+            let col = if i % 3 == 0 { line_b } else { line_a };
+            lp.line_segment([Pos2::new(xa, ya), Pos2::new(xb, yb)], st(if i % 5 == 0 { 2.2 } else { 1.0 } * s, with_alpha(col, 0.35 + 0.45 * r1)));
+        }
+        // Edge rules.
+        p.line_segment([band[0], band[1]], st(3.0 * s, accent));
+        p.line_segment([band[3], band[2]], st(3.0 * s, accent));
+        p.line_segment(
+            [band[0] + Vec2::new(0.0, 7.0 * s), band[1] + Vec2::new(0.0, 7.0 * s)],
+            st(1.0 * s, with_alpha(accent, 0.6)),
+        );
+
+        // Portrait on the leading side of the band.
+        let ph = h * 0.86;
+        let pw = ph * 0.82;
+        let px = if angel { view.max.x - pw - 24.0 * s } else { view.min.x + 24.0 * s } + shift * 1.15;
+        let pr = Rect::from_min_size(Pos2::new(px, cy - ph * 0.5 - slope * side * 0.0 + (if angel { -1.0 } else { 1.0 }) * slope * 0.55), Vec2::new(pw, ph));
+        match card.angel {
+            Some(kind) => angel_silhouette(p, pr, kind, self.clock, s),
+            None => pilot_portrait(p, pr, card.pilot_id, &card.pilot, self.clock, s),
+        }
+
+        // Attack name: big, condensed, slanted, with a hard drop shadow.
+        let tx = if angel { view.min.x + 30.0 * s } else { pr.max.x + 18.0 * s } + shift * 0.85;
+        let ty = cy - h * 0.2 + if angel { -0.0 } else { 0.0 };
+        let size = (h * 0.34).clamp(34.0, 84.0);
+        slanted(p, Pos2::new(tx + 4.0 * s, ty + 4.0 * s), &card.title, size, Color32::from_rgb(0, 0, 0));
+        let tr = slanted(p, Pos2::new(tx, ty), &card.title, size, Color32::WHITE);
+        slanted(p, Pos2::new(tx, ty), &card.title, size, with_alpha(if angel { RED } else { AMBER }, 0.35));
+        p.text(
+            Pos2::new(tr.min.x + 6.0 * s, tr.max.y + 2.0 * s),
+            Align2::LEFT_TOP,
+            &card.sub,
+            FontId::monospace(11.0 * s),
+            accent,
+        );
+        // SRW-style dialogue strip.
+        let dl = Rect::from_min_size(Pos2::new(tr.min.x, tr.max.y + 20.0 * s), Vec2::new((tr.width() + 40.0 * s).max(220.0 * s), 22.0 * s));
+        p.rect_filled(dl, 0.0, Color32::from_rgba_premultiplied(0, 0, 0, 170));
+        p.rect_stroke(dl, 0.0, st(1.0, with_alpha(accent, 0.8)), egui::StrokeKind::Inside);
+        p.text(dl.left_center() + Vec2::new(8.0 * s, 0.0), Align2::LEFT_CENTER, &card.line, FontId::proportional(13.0 * s), Color32::WHITE);
+    }
+}
+
+fn title_case(t: &str) -> String {
+    t.split(' ')
+        .map(|w| {
+            let mut c = w.chars();
+            c.next().map_or(String::new(), |f| f.to_string() + &c.as_str().to_lowercase())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn hash(x: f32) -> f32 {
+    ((x * 12.9898).sin() * 43758.547).fract().abs()
+}
+
+/// Condensed, italic-slanted heavy text; returns its rect.
+fn slanted(p: &Painter, pos: Pos2, text: &str, size: f32, color: Color32) -> Rect {
+    let galley = p.layout_no_wrap(text.to_owned(), FontId::proportional(size), color);
+    let gs = galley.size();
+    let sx = 0.7;
+    let rect = Rect::from_min_size(pos, Vec2::new(gs.x * sx + size * 0.1, gs.y));
+    let ctx = p.ctx();
+    let tex = ctx.fonts(|f| f.font_image_size());
+    let opts = ctx.tessellation_options(|o| *o);
+    let mut tess = epaint::Tessellator::new(ctx.pixels_per_point(), opts, tex, Vec::new());
+    let mut base = epaint::Mesh::default();
+    tess.tessellate_text(&epaint::TextShape::new(pos, galley, color), &mut base);
+    let mut mesh = epaint::Mesh::default();
+    for i in 0..4 {
+        let dx = i as f32 * size * 0.02;
+        let mut m = base.clone();
+        for v in &mut m.vertices {
+            let skew = (rect.max.y - v.pos.y) * 0.22;
+            v.pos.x = pos.x + dx + skew + (v.pos.x - pos.x) * sx;
+        }
+        mesh.append(m);
+    }
+    p.add(Shape::mesh(mesh));
+    rect
+}
+
+/// Stylised pilot bust in the pilot's portrait colour: plugsuit shoulders,
+/// head, hair, a visor glint and the initials tag.
+fn pilot_portrait(p: &Painter, r: Rect, pilot_id: u32, name: &str, clock: f32, s: f32) {
+    let rgb = portrait_rgb(pilot_id);
+    let tint = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+    let dark = Color32::from_rgb(rgb[0] / 4, rgb[1] / 4, rgb[2] / 4);
+    frame(p, octagon(r, 12.0 * s), Color32::from_rgb(rgb[0] / 3 + 10, rgb[1] / 3 + 10, rgb[2] / 3 + 18), st(2.0 * s, CYAN));
+    let pp = p.with_clip_rect(r.shrink(2.0).intersect(p.clip_rect()));
+    // Backdrop rays.
+    let c = Pos2::new(r.center().x, r.min.y + r.height() * 0.42);
+    for i in 0..12 {
+        let a = i as f32 / 12.0 * std::f32::consts::TAU + clock * 0.6;
+        let d = Vec2::angled(a) * r.width();
+        let d2 = Vec2::angled(a + 0.16) * r.width();
+        pp.add(Shape::convex_polygon(vec![c, c + d, c + d2], with_alpha(tint, 0.18), st(0.0, tint)));
+    }
+    let w = r.width();
+    // Shoulders / plugsuit.
+    let sy = r.min.y + r.height() * 0.78;
+    pp.add(Shape::convex_polygon(
+        vec![
+            Pos2::new(c.x - w * 0.5, r.max.y),
+            Pos2::new(c.x - w * 0.36, sy - w * 0.05),
+            Pos2::new(c.x - w * 0.12, sy - w * 0.12),
+            Pos2::new(c.x + w * 0.12, sy - w * 0.12),
+            Pos2::new(c.x + w * 0.36, sy - w * 0.05),
+            Pos2::new(c.x + w * 0.5, r.max.y),
+        ],
+        Color32::from_rgb(230, 230, 236),
+        st(1.5 * s, dark),
+    ));
+    // Suit accent stripes.
+    pp.line_segment([Pos2::new(c.x - w * 0.3, sy), Pos2::new(c.x - w * 0.42, r.max.y)], st(4.0 * s, tint));
+    pp.line_segment([Pos2::new(c.x + w * 0.3, sy), Pos2::new(c.x + w * 0.42, r.max.y)], st(4.0 * s, tint));
+    // Neck and head.
+    pp.rect_filled(Rect::from_center_size(Pos2::new(c.x, sy - w * 0.14), Vec2::new(w * 0.14, w * 0.14)), 0.0, Color32::from_rgb(232, 196, 170));
+    let head = Pos2::new(c.x, r.min.y + r.height() * 0.42);
+    let hr = w * 0.22;
+    pp.circle_filled(head, hr, Color32::from_rgb(242, 208, 182));
+    // Hair: a cap over the top plus side bangs.
+    pp.add(Shape::convex_polygon(
+        vec![
+            head + Vec2::new(-hr * 1.12, hr * 0.15),
+            head + Vec2::new(-hr * 0.9, -hr * 0.85),
+            head + Vec2::new(0.0, -hr * 1.18),
+            head + Vec2::new(hr * 0.9, -hr * 0.85),
+            head + Vec2::new(hr * 1.12, hr * 0.15),
+            head + Vec2::new(hr * 0.6, -hr * 0.35),
+            head + Vec2::new(-hr * 0.6, -hr * 0.35),
+        ],
+        dark,
+        st(0.0, dark),
+    ));
+    pp.add(Shape::convex_polygon(
+        vec![head + Vec2::new(-hr * 1.12, hr * 0.15), head + Vec2::new(-hr * 0.6, -hr * 0.35), head + Vec2::new(-hr * 0.95, hr * 0.7)],
+        dark,
+        st(0.0, dark),
+    ));
+    // Eyes: determined slashes with a glint.
+    for sx in [-1.0f32, 1.0] {
+        let e = head + Vec2::new(sx * hr * 0.42, hr * 0.08);
+        pp.line_segment([e + Vec2::new(-hr * 0.2, -sx * hr * 0.0 - hr * 0.06 * sx), e + Vec2::new(hr * 0.2, hr * 0.06 * sx)], st(2.5 * s, Color32::from_rgb(20, 20, 30)));
+        pp.circle_filled(e + Vec2::new(0.0, hr * 0.12), hr * 0.07, tint);
+    }
+    // Neural clips (A10 connectors).
+    for sx in [-1.0f32, 1.0] {
+        pp.rect_filled(Rect::from_center_size(head + Vec2::new(sx * hr * 0.85, -hr * 0.55), Vec2::new(hr * 0.3, hr * 0.18)), 1.0, Color32::from_rgb(230, 60, 40));
+    }
+    // Name plate.
+    let plate = Rect::from_min_size(Pos2::new(r.min.x + 6.0 * s, r.max.y - 22.0 * s), Vec2::new(r.width() * 0.6, 16.0 * s));
+    pp.rect_filled(plate, 0.0, Color32::from_rgba_premultiplied(0, 0, 0, 190));
+    pp.text(plate.left_center() + Vec2::new(5.0 * s, 0.0), Align2::LEFT_CENTER, format!("{}  {}", portrait_initials(name), name.to_uppercase()), FontId::monospace(10.0 * s), CYAN);
+}
+
+/// Red/violet Angel silhouette: spiked body, glowing core, warning hatch.
+fn angel_silhouette(p: &Painter, r: Rect, kind: AlienKind, clock: f32, s: f32) {
+    frame(p, octagon(r, 12.0 * s), Color32::from_rgb(40, 6, 30), st(2.0 * s, RED));
+    let pp = p.with_clip_rect(r.shrink(2.0).intersect(p.clip_rect()));
+    hazard(&pp, Rect::from_min_size(r.min, Vec2::new(r.width(), 10.0 * s)), with_alpha(RED, 0.7));
+    let c = r.center() + Vec2::new(0.0, r.height() * 0.05);
+    let w = r.width();
+    let sil = Color32::from_rgb(12, 2, 14);
+    let spikes = if kind == AlienKind::Splinter { 9 } else { 6 };
+    // Spiky crown of the body.
+    for i in 0..spikes {
+        let a = std::f32::consts::PI * (1.05 + 0.9 * i as f32 / (spikes - 1) as f32);
+        let base = c + Vec2::angled(a) * w * 0.2;
+        let tip = c + Vec2::angled(a) * w * (0.48 + 0.08 * ((i * 7 % 3) as f32));
+        let n = Vec2::angled(a + std::f32::consts::FRAC_PI_2) * w * 0.05;
+        pp.add(Shape::convex_polygon(vec![base - n, tip, base + n], sil, st(1.0 * s, with_alpha(Color32::from_rgb(160, 60, 220), 0.8))));
+    }
+    // Body and legs.
+    pp.circle_filled(c, w * 0.24, sil);
+    for sx in [-1.0f32, 1.0] {
+        pp.add(Shape::convex_polygon(
+            vec![c + Vec2::new(sx * w * 0.1, 0.0), c + Vec2::new(sx * w * 0.42, r.height() * 0.45), c + Vec2::new(sx * w * 0.33, r.height() * 0.45)],
+            sil,
+            st(0.0, sil),
+        ));
+    }
+    // Core: pulsing red sphere with a hot centre.
+    let pulse = 1.0 + 0.12 * (clock * 18.0).sin();
+    pp.circle_filled(c, w * 0.13 * pulse, Color32::from_rgb(120, 0, 10));
+    pp.circle_filled(c, w * 0.1 * pulse, RED);
+    pp.circle_filled(c - Vec2::new(w * 0.03, w * 0.03), w * 0.035, Color32::from_rgb(255, 200, 180));
+    let plate = Rect::from_min_size(Pos2::new(r.min.x + 6.0 * s, r.max.y - 22.0 * s), Vec2::new(r.width() * 0.7, 16.0 * s));
+    pp.rect_filled(plate, 0.0, Color32::from_rgba_premultiplied(0, 0, 0, 190));
+    pp.text(plate.left_center() + Vec2::new(5.0 * s, 0.0), Align2::LEFT_CENTER, format!("ANGEL  {}", kind.label().to_uppercase()), FontId::monospace(10.0 * s), RED);
+}

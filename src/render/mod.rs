@@ -1701,11 +1701,13 @@ pub struct CamView {
     pub aspect: f32,
     /// Fraction of the window width covered by the HUD on the right.
     pub hud_frac: f32,
+    /// 0..1 extra push toward the action during an attack cut-in.
+    pub push_in: f32,
 }
 
 impl Default for CamView {
     fn default() -> Self {
-        Self { aspect: 1100.0 / 720.0, hud_frac: 360.0 / 1100.0 }
+        Self { aspect: 1100.0 / 720.0, hud_frac: 360.0 / 1100.0, push_in: 0.0 }
     }
 }
 
@@ -1924,11 +1926,14 @@ pub fn combat_rig(
     // Lower ¾ anime combat frame: stay in the canyon, pull back so the
     // full group fits, and keep the side offset modest so the far Angel
     // stays in front of the camera. Punch is a sharp FOV/dolly jolt.
-    let dist = (10.4 + radius * 0.28 - k * 1.6 - punch * 0.7).clamp(9.0, 14.2);
+    // The cut-in push moves the eye toward the focus (staying in the street)
+    // and narrows the lens; the camera smoother eases it back.
+    let push = view.push_in.clamp(0.0, 1.0);
+    let dist = (10.4 + radius * 0.28 - k * 1.6 - punch * 0.7).clamp(9.0, 14.2) - push * 2.2;
     let jolt = (punch_t * 53.0).sin() * punch * 0.24;
     let side_off = 1.6 - k * 0.2 + jolt;
     let height = 3.1 - k * 0.2 + punch * 0.08;
-    let fov = 1.1 + k * 0.12 + punch * 0.10;
+    let fov = 1.1 + k * 0.12 + punch * 0.10 - push * 0.14;
 
     // Keep the eye in the open street (pulled toward the units when the
     // ideal spot would be inside a tower) and widen the lens to compensate.

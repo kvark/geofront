@@ -423,7 +423,8 @@ impl Game {
             arena,
             view_mode,
             selected_player: 0,
-            selected_enemy: 10,
+            // GEOFRONT_TARGET picks the initial target (screenshot harness).
+            selected_enemy: std::env::var("GEOFRONT_TARGET").ok().and_then(|v| v.parse().ok()).unwrap_or(10),
             selected_limb: LimbKind::Torso,
             magi: hud::Magi::new(),
             impact_timer: 0.0,
@@ -814,6 +815,7 @@ impl Game {
                     render::CamView {
                         aspect: w / size.height.max(1) as f32,
                         hud_frac: (360.0 * self.window.scale_factor() as f32 / w).clamp(0.0, 0.5),
+                        push_in: self.magi.push_in(),
                     }
                 },
                 dt,
@@ -1070,6 +1072,9 @@ impl Game {
                 }
                 CombatFx::CoreCrack { target_id } => {
                     self.arena.spawn_core_crack(target_id);
+                }
+                CombatFx::Strike { attacker_id, target_id, limb } => {
+                    self.magi.strike(&self.mission, attacker_id, target_id, limb);
                 }
                 _ => {}
             }
