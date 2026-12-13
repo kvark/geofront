@@ -1,5 +1,5 @@
-//! Battle stage + city overview: Kenney surface / Space Kit underground,
-//! Quaternius skinned GLB mechs (Idle/Walk/Punch/Death), street/hangar lights.
+//! Battle stage + city overview: Kenney road tiles, Space Kit underground,
+//! Procedural Eva mechs and Angels (src/procgen/units.rs), street/hangar lights.
 
 mod skyline;
 mod units;

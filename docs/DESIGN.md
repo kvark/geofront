@@ -36,7 +36,7 @@ Canonical pitch notes: [`eva.md`](https://github.com/kvark/ideas/blob/master/gam
 | HUD | NERV-style tactical panel (orange / amber hierarchy). Camera and debug help sit behind **H** or **F1**. |
 
 Reference fantasy: Evangelion / Tokyo-3 city battle stills. Art budget is Kenney
-city kits + Quaternius mechs (CC0) — aim for *anime-adjacent screenshots*, not
+road/space kits (CC0) plus procedural skyline, mechs and Angels — aim for *anime-adjacent screenshots*, not
 film stills.
 
 ### Shader overlay
