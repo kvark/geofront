@@ -31,9 +31,11 @@ const HEX_R: [f32; 4] = [0.7, 1.15, 1.65, 2.2];
 const SHOCK_R: [f32; 4] = [1.4, 2.8, 4.3, 5.8];
 const FLARE_R: [f32; 3] = [0.42, 0.66, 0.95];
 const DIM_R: [f32; 4] = [0.3, 0.4, 0.52, 0.68];
-const PILLAR_H: f32 = 11.0;
-const BAR_Y: f32 = 6.8;
-const BAR_HALF: f32 = 2.5;
+const PILLAR_H: f32 = 24.0;
+const BAR_Y: f32 = 9.6;
+const BAR_HALF: f32 = 2.7;
+/// Beacon halo radii: small in the street, big for the surface overview.
+const BLINK_R: [f32; 3] = [0.32, 0.8, 1.5];
 /// Seconds the cross blast lives: rise, hold, launch.
 const BLAST_SECS: f32 = 2.6;
 /// Max smoke puffs alive (lavapipe budget).
@@ -50,10 +52,12 @@ enum Shape {
     Flare(usize),
     DimCore(usize),
     Cross,
-    Blink,
+    Blink(usize),
+    CrossCore,
+    Flash,
 }
 
-const POOLS: usize = 26;
+const POOLS: usize = 30;
 
 fn pool_of(s: Shape) -> usize {
     match s {
@@ -66,7 +70,9 @@ fn pool_of(s: Shape) -> usize {
         Shape::Flare(i) => 17 + i,
         Shape::DimCore(i) => 20 + i,
         Shape::Cross => 24,
-        Shape::Blink => 25,
+        Shape::Blink(i) => 25 + i,
+        Shape::CrossCore => 28,
+        Shape::Flash => 29,
     }
 }
 
@@ -158,13 +164,25 @@ fn build_models(engine: &mut blade_engine::Engine) -> Vec<ModelHandle> {
         m.sphere(Vec3::ZERO, *r, 6, 10, Surf::Plain, 0.5);
         add(engine, &format!("fx-dimcore-{i}"), matte([0.2, 0.03, 0.035], 0.55), m);
     }
+    // The Angel cross: a thin warm orange-pink plate with a hot white ridge
+    // proud of it (two objects, so the core can burn white while the rim
+    // keeps its colour). The bar sits high and is slimmer than the shaft.
     let mut m = Mesh::default();
-    m.cuboid(Vec3::new(-0.32, 0.0, -0.32), Vec3::new(0.32, PILLAR_H, 0.32), Surf::Lamp, 0.5);
-    m.cuboid(Vec3::new(-0.3, BAR_Y - 0.3, -BAR_HALF), Vec3::new(0.3, BAR_Y + 0.3, BAR_HALF), Surf::Lamp, 0.5);
-    add(engine, "fx-cross", glow([3.0, 1.15, 0.55]), m);
+    m.cuboid(Vec3::new(-0.05, 0.0, -0.2), Vec3::new(0.05, PILLAR_H, 0.2), Surf::Lamp, 0.5);
+    m.cuboid(Vec3::new(-0.05, BAR_Y - 0.13, -BAR_HALF), Vec3::new(0.05, BAR_Y + 0.13, BAR_HALF), Surf::Lamp, 0.5);
+    add(engine, "fx-cross", glow([3.4, 0.95, 0.9]), m);
+    for (i, r) in BLINK_R.iter().enumerate() {
+        let mut m = Mesh::default();
+        m.sphere(Vec3::ZERO, *r, 3, 6, Surf::Lamp, 0.5);
+        add(engine, &format!("fx-blink-{i}"), glow([7.0, 0.35, 0.18]), m);
+    }
     let mut m = Mesh::default();
-    m.sphere(Vec3::ZERO, 0.32, 3, 6, Surf::Lamp, 0.5);
-    add(engine, "fx-blink", glow([6.0, 0.3, 0.15]), m);
+    m.cuboid(Vec3::new(-0.1, 0.0, -0.065), Vec3::new(0.1, PILLAR_H + 0.4, 0.065), Surf::Lamp, 0.5);
+    m.cuboid(Vec3::new(-0.1, BAR_Y - 0.05, -BAR_HALF - 0.2), Vec3::new(0.1, BAR_Y + 0.05, BAR_HALF + 0.2), Surf::Lamp, 0.5);
+    add(engine, "fx-cross-core", glow([6.5, 5.6, 5.0]), m);
+    let mut m = Mesh::default();
+    m.sphere(Vec3::ZERO, 2.4, 5, 8, Surf::Lamp, 0.5);
+    add(engine, "fx-flash", glow([6.0, 4.4, 3.6]), m);
     out
 }
 
@@ -228,12 +246,13 @@ pub struct Fx {
     burn_sites: Vec<(Vec3, f32)>,
     city_seen: f32,
     beacons: Vec<(Vec3, f32)>,
+    big_beacons: bool,
     rng: Rng,
     t: f32,
 }
 
 impl Fx {
-    pub fn spawn(engine: &mut blade_engine::Engine, beacons: Vec<Vec3>) -> Self {
+    pub fn spawn(engine: &mut blade_engine::Engine, beacons: Vec<Vec3>, big_beacons: bool) -> Self {
         let models = MODELS.with(|c| {
             let mut c = c.borrow_mut();
             if c.is_empty() {
@@ -260,6 +279,7 @@ impl Fx {
             burn_sites: Vec::new(),
             city_seen: -1.0,
             beacons,
+            big_beacons,
             rng: Rng::new(0x1eaf),
             t: 0.0,
         }
@@ -398,6 +418,11 @@ impl Fx {
     }
 
     /// Point lights for the cross blast (fit in the 8-light budget).
+    /// Seconds for the shader's window flicker (wrapped).
+    pub fn clock(&self) -> f32 {
+        self.t.rem_euclid(600.0)
+    }
+
     pub fn lights(&self) -> Vec<([f32; 3], [f32; 3], f32, f32)> {
         self.blasts
             .iter()
@@ -435,8 +460,12 @@ impl Fx {
         // Aircraft beacons: short red blink, each on its own phase.
         for i in 0..self.beacons.len() {
             let (pos, ph) = self.beacons[i];
-            if ((self.t * 0.8 + ph).fract()) < 0.16 {
-                self.place(engine, Shape::Blink, pos, Quat::IDENTITY, [1.0, 1.0, 1.0, FX_TAG]);
+            let k = (self.t * 0.8 + ph).fract();
+            if k < 0.2 {
+                // A soft double pulse, like an aircraft strobe.
+                let f = if k < 0.07 || k > 0.11 { 1.0 } else { 0.35 };
+                let size = if self.big_beacons { 2 } else { 0 };
+                self.place(engine, Shape::Blink(size), pos, Quat::IDENTITY, [f, f, f, FX_TAG]);
             }
         }
 
@@ -531,7 +560,8 @@ impl Fx {
         }
         self.ripples = ripples;
 
-        // Cross blast: rises out of the street, holds, then launches skyward.
+        // Cross blast: a bright base flash, then the thin cross climbs out of
+        // the street, holds, and launches skyward.
         let mut blasts = std::mem::take(&mut self.blasts);
         blasts.retain_mut(|b| {
             b.age += dt;
@@ -547,15 +577,22 @@ impl Fx {
                 let u = a - 1.5;
                 28.0 * u * u + 4.0 * u
             };
-            let flick = 1.0 + 0.18 * (a * 47.0).sin();
+            let flick = 1.0 + 0.12 * (a * 47.0).sin();
             let heat = if a < 1.5 { 1.0 } else { 1.0 - (a - 1.5) / (BLAST_SECS - 1.5) };
-            let c = [1.5 * flick * heat + 0.3, (0.9 * heat + 0.15) * flick, (0.55 * heat * heat + 0.05) * flick, FX_TAG];
-            self.place(engine, Shape::Cross, b.pos + Vec3::Y * y, b.rot, c);
+            let rim = [1.3 * flick * heat + 0.2, (0.5 * heat + 0.1) * flick, (0.55 * heat + 0.1) * flick, FX_TAG];
+            self.place(engine, Shape::Cross, b.pos + Vec3::Y * y, b.rot, rim);
+            let w = (1.15 * flick * heat + 0.15).max(0.0);
+            self.place(engine, Shape::CrossCore, b.pos + Vec3::Y * y, b.rot, [w, w * 0.96, w * 0.92, FX_TAG]);
+            if a < 0.45 {
+                let k = a / 0.45;
+                let f = (1.0 - k) * (1.0 - k) * 1.1 + 0.05;
+                self.place(engine, Shape::Flash, b.pos + Vec3::Y * 0.9, Quat::IDENTITY, [f, f * 0.9, f * 0.85, FX_TAG]);
+            }
             if a < 0.8 {
                 let k = a / 0.8;
                 let s = ((k * 4.0) as usize).min(3);
                 let f = (1.0 - k) * 1.8;
-                self.place(engine, Shape::Shock(s), b.pos + Vec3::Y * 0.08, Quat::IDENTITY, [f, f * 0.6, f * 0.35, FX_TAG]);
+                self.place(engine, Shape::Shock(s), b.pos + Vec3::Y * 0.08, Quat::IDENTITY, [f, f * 0.6, f * 0.45, FX_TAG]);
             }
         }
         self.blasts = blasts;
@@ -722,7 +759,9 @@ mod tests {
             .chain((0..4).map(Shape::Shock))
             .chain((0..3).map(Shape::Flare))
             .chain((0..4).map(Shape::DimCore))
-            .chain([Shape::Cross, Shape::Blink])
+            .chain([Shape::Cross])
+            .chain((0..3).map(Shape::Blink))
+            .chain([Shape::CrossCore, Shape::Flash])
             .collect();
         let idx: Vec<usize> = shapes.iter().map(|&s| pool_of(s)).collect();
         assert_eq!(idx, (0..POOLS).collect::<Vec<_>>());

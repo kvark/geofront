@@ -380,6 +380,27 @@ impl Mesh {
         }
     }
 
+    /// Mirror about the plane y = c (hanging copies of upright models).
+    pub fn mirror_y(&mut self, c: f32) {
+        for v in &mut self.verts {
+            v.pos.y = 2.0 * c - v.pos.y;
+            v.normal.y = -v.normal.y;
+        }
+        for t in self.indices.chunks_exact_mut(3) {
+            t.swap(1, 2);
+        }
+    }
+
+    /// Turn inside out (a cavern wall seen from within).
+    pub fn invert(&mut self) {
+        for v in &mut self.verts {
+            v.normal = -v.normal;
+        }
+        for t in self.indices.chunks_exact_mut(3) {
+            t.swap(1, 2);
+        }
+    }
+
     /// Move every vertex (part-local re-centring).
     pub fn translate(&mut self, by: Vec3) {
         for v in &mut self.verts {

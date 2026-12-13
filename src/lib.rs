@@ -179,14 +179,23 @@ fn initial_view_mode() -> render::ViewMode {
 /// Tokyo-3 dusk raster grade. Battle uses a darker canyon key so sodium
 /// pools stay the bright points; surface overview keeps the existing dusk
 /// look (already reads correctly from above).
-fn dusk_raster_config(battle: bool) -> blade_render::RasterConfig {
+fn dusk_raster_config(mode: render::ViewMode) -> blade_render::RasterConfig {
+    let battle = mode == render::ViewMode::Battle;
+    let cavern = mode == render::ViewMode::CityUnderground;
     // Lower evening sun, more grazing for long canyon shadows.
     let light_dir = mint::Vector3 {
         x: 0.78,
         y: 0.22,
         z: 0.12,
     };
-    let (light_color, ambient_color, shadow_strength) = if battle {
+    let (light_color, ambient_color, shadow_strength) = if cavern {
+        // Geofront cavern: a dim amber key from the dome and a warm fill.
+        (
+            mint::Vector3 { x: 3.2, y: 1.35, z: 0.42 },
+            mint::Vector3 { x: 0.12, y: 0.065, z: 0.04 },
+            0.8,
+        )
+    } else if battle {
         // Dimmer warm key + tighter indigo fill. The close street camera
         // was blowing midtones toward noon under the surface-grade key.
         (
@@ -219,10 +228,10 @@ fn dusk_raster_config(battle: bool) -> blade_render::RasterConfig {
     };
     blade_render::RasterConfig {
         clear_color: blade_graphics::TextureColor::OpaqueBlack,
-        light_dir,
+        light_dir: if cavern { mint::Vector3 { x: 0.16, y: 1.0, z: 0.1 } } else { light_dir },
         light_color,
         ambient_color,
-        space_sky: false,
+        space_sky: cavern,
         // Tight ortho around the 8×8 plaza; dual receiver bias from
         // blade#390 keeps skinned Quaternius mechs lit under lavapipe.
         directional_shadows: Some(blade_render::DirectionalShadowConfig {
@@ -368,9 +377,7 @@ impl Game {
         // Tokyo-3 dusk grade: low warm key, tight indigo fill, contact
         // shadows on (Blade skinned-receiver bias). Battle gets a darker
         // canyon key so sodium pools stay the bright points.
-        engine.set_raster_config(dusk_raster_config(
-            initial_view_mode() == render::ViewMode::Battle,
-        ));
+        engine.set_raster_config(dusk_raster_config(initial_view_mode()));
 
         let egui_context = egui::Context::default();
         egui_context.set_visuals(egui::Visuals::dark());
@@ -882,10 +889,18 @@ impl Game {
                     combat::Grid::manhattan(a.position, e.position) <= a.attack_range()
                 };
                 if in_range {
+                    // Art review: GEOFRONT_AUTOPLAY_LIMBS=1 works the right arm
+                    // first so a lost-limb frame can be captured.
+                    let arm_first = std::env::var_os("GEOFRONT_AUTOPLAY_LIMBS").is_some()
+                        && self
+                            .mission
+                            .mech(tid)
+                            .and_then(|m| m.limbs.iter().find(|l| l.kind == LimbKind::RightArm))
+                            .is_some_and(|l| l.hp > 0.0);
                     self.handle_hud(ui::HudAction::Attack {
                         attacker: aid,
                         target: tid,
-                        limb: LimbKind::Torso,
+                        limb: if arm_first { LimbKind::RightArm } else { LimbKind::Torso },
                     });
                     self.autoplay_wait = 1.35;
                     return;
@@ -1032,7 +1047,7 @@ impl Game {
                     self.impact_timer = 0.0;
                     self.enemy_step_timer = 0.0;
                     self.engine
-                        .set_raster_config(dusk_raster_config(mode == render::ViewMode::Battle));
+                        .set_raster_config(dusk_raster_config(mode));
                     self.arena = render::Arena::spawn(&mut self.engine, mode, &self.mission);
                     self.fly = render::FlyCam::for_mode(mode);
                 }
