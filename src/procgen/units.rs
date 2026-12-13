@@ -159,7 +159,8 @@ impl UL {
             UL::Core => m([0.9, 0.035, 0.03], 0.0, 0.45, [1.9, 0.05, 0.03]),
             UL::Corona => m([1.0; 3], 0.0, 1.0, [2.7, 0.08, 0.04]),
             UL::CoreHot => m([1.0; 3], 0.0, 1.0, [6.0, 3.6, 3.2]),
-            UL::Cable => m([1.0; 3], 0.0, 1.0, [2.3, 0.3, 0.15]),
+            // One Eva-ref orange for the whole umbilical.
+            UL::Cable => m([1.0; 3], 0.0, 1.0, [2.6, 0.85, 0.16]),
             UL::Whip => m([1.0; 3], 0.0, 1.0, [2.8, 1.8, 3.8]),
             UL::Ink => m([0.0; 3], 0.0, 1.0, [0.0; 3]),
         }
@@ -192,6 +193,17 @@ impl UnitSet {
     fn scale(&mut self, k: f32) {
         for m in &mut self.meshes {
             m.scale(k);
+        }
+    }
+
+    /// Position-averaged normals on the given layers (smooth shading).
+    fn smooth(&mut self, layers: &[UL]) {
+        for &l in layers {
+            let m = &mut self.meshes[l.idx()];
+            let surf = m.verts.first().map(|v| v.surf).unwrap_or(Surf::Unit);
+            let mut sm = m.to_hull_surf(surf);
+            sm.hull = false;
+            *m = sm;
         }
     }
 
@@ -358,7 +370,7 @@ fn eva(kind: UnitKind) -> Rig {
         s.limb(UL::Dark, v(0.0, 1.8, 0.0), v(0.0, 2.2, 0.0), 0.1, 0.12);
         s.convex(UL::Plate, &[
             v(-0.13, 2.12, -0.1), v(0.13, 2.12, -0.1), v(0.13, 2.12, 0.1), v(-0.13, 2.12, 0.1),
-            v(-0.36, 2.86, -0.2), v(0.36, 2.86, -0.2), v(0.36, 2.86, 0.2), v(-0.36, 2.86, 0.2),
+            v(-0.3, 2.86, -0.2), v(0.3, 2.86, -0.2), v(0.3, 2.86, 0.2), v(-0.3, 2.86, 0.2),
             v(-0.28, 2.5, -0.17), v(0.28, 2.5, -0.17), v(0.28, 2.5, 0.19), v(-0.28, 2.5, 0.19),
         ]);
         // Hunched upper back.
@@ -374,23 +386,23 @@ fn eva(kind: UnitKind) -> Rig {
         s.block(UL::Dark, v(0.0, 2.95, 0.0), v(0.06, 0.1, 0.06));
         for sx in [-1.0f32, 1.0] {
             // Round shoulder joint with a slim armour cap.
-            s.ball(UL::Plate, v(sx * 0.4, 2.78, 0.0), 0.15);
+            s.ball(UL::Plate, v(sx * 0.33, 2.78, 0.0), 0.14);
             s.convex(UL::Plate, &[
-                v(sx * 0.3, 2.95, -0.16), v(sx * 0.3, 2.95, 0.17), v(sx * 0.55, 2.86, -0.12), v(sx * 0.55, 2.86, 0.14),
-                v(sx * 0.3, 2.72, -0.14), v(sx * 0.3, 2.72, 0.15), v(sx * 0.52, 2.66, -0.1), v(sx * 0.52, 2.66, 0.12),
+                v(sx * 0.25, 2.95, -0.16), v(sx * 0.25, 2.95, 0.17), v(sx * 0.47, 2.86, -0.12), v(sx * 0.47, 2.86, 0.14),
+                v(sx * 0.25, 2.72, -0.14), v(sx * 0.25, 2.72, 0.15), v(sx * 0.44, 2.66, -0.1), v(sx * 0.44, 2.66, 0.12),
             ]);
             if bastion {
-                s.spike(UL::Plate2, v(sx * 0.5, 2.88, 0.12), v(sx * 0.62, 3.0, 0.52), v(0.05, 0.0, 0.0), v(0.0, 0.045, 0.0));
-                s.block(UL::Glow, v(sx * 0.44, 2.95, 0.0), v(0.1, 0.01, 0.14));
+                s.spike(UL::Plate2, v(sx * 0.43, 2.88, 0.12), v(sx * 0.54, 3.0, 0.52), v(0.05, 0.0, 0.0), v(0.0, 0.045, 0.0));
+                s.block(UL::Glow, v(sx * 0.37, 2.95, 0.0), v(0.09, 0.01, 0.14));
             }
         }
         if !bastion {
             // The tall folded shoulder pylon of Unit-01.
             s.convex(UL::Plate, &[
-            v(0.36, 2.92, -0.2), v(0.58, 2.92, -0.2), v(0.58, 2.92, 0.14), v(0.36, 2.92, 0.14),
-                v(0.44, 3.72, -0.3), v(0.58, 3.72, -0.3), v(0.58, 3.55, -0.1), v(0.44, 3.55, -0.1),
+            v(0.3, 2.92, -0.2), v(0.5, 2.92, -0.2), v(0.5, 2.92, 0.14), v(0.3, 2.92, 0.14),
+                v(0.37, 3.72, -0.3), v(0.5, 3.72, -0.3), v(0.5, 3.55, -0.1), v(0.37, 3.55, -0.1),
             ]);
-            s.block(UL::Glow, v(0.585, 3.25, -0.16), v(0.01, 0.28, 0.028));
+            s.block(UL::Glow, v(0.505, 3.25, -0.16), v(0.01, 0.28, 0.028));
         }
         // Back plate, umbilical socket and the cable stub.
         s.block(UL::Plate2, v(0.0, 2.52, -0.25), v(0.2, 0.3, 0.06));
@@ -427,9 +439,9 @@ fn eva(kind: UnitKind) -> Rig {
         }
     });
     for (si, sx) in [(0usize, -1.0f32), (1, 1.0)] {
-        let s0 = v(sx * 0.46, 2.78, 0.0);
-        let e0 = v(sx * 0.5, 1.8, 0.04);
-        let w0 = v(sx * 0.5, 0.84, 0.2);
+        let s0 = v(sx * 0.38, 2.78, 0.0);
+        let e0 = v(sx * 0.42, 1.8, 0.04);
+        let w0 = v(sx * 0.42, 0.84, 0.2);
         let up = b.abs(if si == 0 { "arm-l-up" } else { "arm-r-up" }, Some(torso), s0, rx(-0.34), |s| {
             s.ball(UL::Dark, s0, 0.075);
             s.limb(UL::Plate, s0, e0, 0.068, 0.052);
@@ -465,6 +477,10 @@ fn eva(kind: UnitKind) -> Rig {
                 v(sx * 0.17 - 0.055, 0.0, 0.36), v(sx * 0.17 + 0.055, 0.0, 0.36), v(sx * 0.17 - 0.05, 0.06, 0.33), v(sx * 0.17 + 0.05, 0.06, 0.33),
             ]);
         });
+    }
+    // Smooth shading on the armour so the Eva reads organic, not faceted.
+    for p in &mut b.parts {
+        p.set.smooth(&[UL::Plate, UL::Plate2]);
     }
     Rig { parts: b.parts }
 }
