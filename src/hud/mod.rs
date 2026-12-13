@@ -6,6 +6,7 @@
 //! - a NERV-style sync-ratio gauge,
 //! - world-space callout tags over units and Angels.
 
+mod cutin;
 mod draw;
 
 use crate::combat::{Grid, Mission, TurnPhase};
@@ -41,6 +42,7 @@ pub struct Magi {
     /// Harness only (screenshots): GEOFRONT_MAGI_BANNER=pattern|emergency
     /// keeps that banner up, =off hides them.
     forced: Option<Banner>,
+    cutin: cutin::CutIn,
 }
 
 struct Vote {
@@ -67,7 +69,18 @@ impl Magi {
             emergency_on: false,
             camera: None,
             forced,
+            cutin: cutin::CutIn::new(),
         }
+    }
+
+    /// A strike landed (CombatFx::Strike): start its cut-in.
+    pub fn strike(&mut self, mission: &Mission, attacker: u32, target: u32, limb: LimbKind) {
+        self.cutin.strike(mission, attacker, target, limb);
+    }
+
+    /// 0..1 camera push-in while a cut-in runs.
+    pub fn push_in(&self) -> f32 {
+        self.cutin.push_in()
     }
 
     /// Remember the camera of the frame so world tags line up next frame.
@@ -89,6 +102,7 @@ impl Magi {
         dt: f32,
     ) {
         self.clock = (self.clock + dt) % 600.0;
+        self.cutin.tick(dt);
         let battle = view == ViewMode::Battle;
         let angels = mission.living_mechs(Team::Enemy).filter(|m| m.alien.is_some()).count();
         if battle && (!self.was_battle || angels > self.angels) && angels > 0 {
@@ -143,6 +157,7 @@ impl Magi {
         if let Some((b, left, age)) = banner.filter(|(b, _, _)| *b != Banner::Off) {
             self.banner(&painter, view_rect, b, left, age, angels, s);
         }
+        self.cutin.show(&painter, view_rect, s);
     }
 
     /// Project a world point to screen points (full window, since the 3D
