@@ -93,12 +93,34 @@ fn is_angel() -> bool {
     return a > 0.3 && a < 0.7;
 }
 
+// Procedural skyline geometry (src/procgen): the UV channel carries the
+// surface class (50 + class) and a per-building seed. Outline hulls on those
+// models are baked geometry: Blade's procedural models cannot be mirrored, so
+// the hull geometry is flagged by metalness > 4 per draw, and by
+// bitangent_sign = 2 per vertex for the shadow pass.
+const CLASS_CONCRETE: i32 = 1;
+const CLASS_GLASS: i32 = 2;
+
+fn proc_class(uv: vec2<f32>) -> i32 {
+    return select(0, i32(floor(uv.x - 49.5)), uv.x > 49.5);
+}
+
+fn is_hull_draw() -> bool {
+    return is_outline_hull(draw_params.model) || draw_params.material.y > 4.0;
+}
+
+// Self-lit draws (beacons, lamps, city lights, ridge haze): strong emissive
+// on a fully rough material. Uniform per draw, so branching on it is safe.
+fn is_flat_emissive_draw() -> bool {
+    return dot(draw_params.emissive_factor.rgb, vec3<f32>(1.0)) > 2.5 && draw_params.material.z > 0.95;
+}
+
 // Outline hulls cast no shadow: park them outside the clip volume.
 const CULLED_POS: vec4<f32> = vec4<f32>(2.0, 2.0, 2.0, 1.0);
 
 @vertex
 fn raster_shadow_vs(input: Vertex) -> @builtin(position) vec4<f32> {
-    if (is_outline_hull(shadow_draw_params.model)) {
+    if (is_outline_hull(shadow_draw_params.model) || input.bitangent_sign > 1.5) {
         return CULLED_POS;
     }
     let world = shadow_draw_params.model * vec4<f32>(input.position, 1.0);
@@ -134,14 +156,16 @@ fn raster_vertex(
     var out: VertexOutput;
     var pos_world = draw_params.model * vec4<f32>(position, 1.0);
     out.kind = select(0.0, 1.0, skinned);
-    if (is_outline_hull(draw_params.model)) {
+    if (is_hull_draw()) {
         // Un-mirror (M * -p == the base visual), then extrude along the
         // world normal by a near-constant screen width: ~0.0042 rad is
         // about 3 px at 720p. Clamp so close-ups stay inked, not slabbed.
         // Pushing the hull away from the camera hides it inside ledges and
         // window insets, so ink lands on silhouettes and big depth steps.
-        let n_world = normalize((draw_params.model * vec4<f32>(-normal, 0.0)).xyz);
-        let base = draw_params.model * vec4<f32>(-position, 1.0);
+        // Baked hulls (procedural models) are not mirrored: sign +1.
+        let sgn = select(1.0, -1.0, is_outline_hull(draw_params.model));
+        let n_world = normalize((draw_params.model * vec4<f32>(sgn * normal, 0.0)).xyz);
+        let base = draw_params.model * vec4<f32>(sgn * position, 1.0);
         let w = (frame_params.view_proj * base).w;
         let width = clamp(w * 0.0042, 0.02, 0.14) * select(1.0, 1.35, is_angel());
         let away = normalize(base.xyz - frame_params.camera_pos.xyz);
@@ -232,6 +256,40 @@ fn hash31(p: vec3<f32>) -> f32 {
     return fract(sin(dot(p, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453);
 }
 
+// Tokyo-3 dusk sky (pre-Reinhard), shared by the sky pass and the distance
+// fog so far towers melt into exactly the colour behind them. Low sun at
+// the key-light azimuth: gold glow and a hot core around it, rose haze on
+// the far side, magenta-violet shelf, indigo zenith, flat anime stratus.
+fn dusk_sky(dir: vec3<f32>, cam_low: f32, sun_in: vec3<f32>, clouds: bool) -> vec3<f32> {
+    let sun = normalize(sun_in);
+    let e = max(dir.y, -0.02);
+    let sd = max(dot(dir, sun), 0.0);
+    let glow = pow(sd, 4.0);
+    let core = pow(sd, 40.0);
+    let low = mix(vec3<f32>(1.55, 0.38, 0.36), vec3<f32>(3.4, 1.1, 0.22), glow);
+    let shelf = mix(vec3<f32>(0.46, 0.13, 0.55), vec3<f32>(1.7, 0.42, 0.34), glow);
+    let indigo = vec3<f32>(0.03, 0.04, 0.2);
+    var c = mix(low, shelf, smoothstep(0.0, 0.2, e));
+    c = mix(c, indigo, smoothstep(0.16, 0.8, e));
+    if (clouds) {
+        // Flat two-tone stratus streaks, stretched toward the horizon.
+        let p = dir.xz / (e + 0.16);
+        let w = sin(p.x * 1.3 + sin(p.y * 0.9) * 1.7) * sin(p.y * 2.3 + p.x * 0.45)
+            + 0.5 * sin(p.x * 3.1 - p.y * 1.1);
+        let body = smoothstep(0.28, 0.4, w) * smoothstep(0.02, 0.1, e) * (1.0 - smoothstep(0.35, 0.65, e));
+        let rim = smoothstep(0.28, 0.4, w) - smoothstep(0.48, 0.6, w);
+        let lit = mix(vec3<f32>(0.9, 0.22, 0.4), vec3<f32>(3.0, 0.95, 0.3), glow);
+        let under = vec3<f32>(0.22, 0.07, 0.3);
+        let cloud_col = mix(under, lit, clamp(0.35 + rim * 0.9 + glow * 0.6, 0.0, 1.0));
+        c = mix(c, cloud_col, body * 0.78);
+    }
+    // Sun disc + bloom core.
+    c += vec3<f32>(5.0, 2.2, 0.7) * smoothstep(0.9988, 0.9996, sd);
+    c += vec3<f32>(3.6, 1.15, 0.25) * core * 0.45;
+    // The street camera looks along the canyon: keep the band dimmer there.
+    return c * mix(1.0, 0.5, cam_low);
+}
+
 fn angular_attenuation(light: LocalLight, direction_to_light: vec3<f32>) -> f32 {
     if (light.spot.w < 0.5) {
         return 1.0;
@@ -312,7 +370,7 @@ fn raster_fs(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
     // silhouettes and at depth steps between parts. Far ink sinks into the
     // dusk haze so the skyline does not go black-on-black. The branch is on
     // a uniform, so the derivatives below stay in uniform control flow.
-    if (is_outline_hull(draw_params.model)) {
+    if (is_hull_draw()) {
         if (front_facing) {
             discard;
         }
@@ -324,6 +382,11 @@ fn raster_fs(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
         let line = select(ink, glow, is_angel());
         let ink_mapped = line / (line + vec3<f32>(1.0));
         return vec4<f32>(encode_surface_color(ink_mapped, frame_params.settings.y > 0.5), 1.0);
+    }
+    if (is_flat_emissive_draw()) {
+        // Beacons, hazard lamps, city lights, ridge haze: flat self-lit colour.
+        let lamp = draw_params.emissive_factor.rgb;
+        return vec4<f32>(encode_surface_color(lamp / (lamp + vec3<f32>(1.0)), frame_params.settings.y > 0.5), 1.0);
     }
     let mr_sample = textureSample(metallic_roughness_tex, samp, input.uv);
     var base_color = textureSample(base_color_tex, samp, input.uv).rgb * draw_params.base_color_factor.rgb;
@@ -343,11 +406,14 @@ fn raster_fs(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
     // as mosaic blocks. Soft world-space panel seams + local contrast sell
     // painted concrete/metal without a higher-res art pass, and without
     // per-pixel hash grain.
+    let pclass = proc_class(input.uv);
+    // Kenney-era painted seams/windows apply to legacy geometry only.
+    let legacy = select(0.0, 1.0, pclass == 0);
     let wall_amt = smoothstep(0.45, 0.88, 1.0 - abs(n.y));
     let along = select(input.world_pos.x, input.world_pos.z, abs(n.x) > abs(n.z));
     let seam_y = abs(fract(input.world_pos.y * 1.05) - 0.5);
     let seam_x = abs(fract(along * 0.62) - 0.5);
-    let seams = wall_amt * (
+    let seams = legacy * wall_amt * (
         smoothstep(0.47, 0.50, seam_y) * 0.16
         + smoothstep(0.47, 0.50, seam_x) * 0.08
     );
@@ -355,7 +421,39 @@ fn raster_fs(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
         * sin(input.world_pos.y * 0.42 + input.world_pos.x * 0.18);
     let luma = dot(base_color, vec3<f32>(0.30, 0.52, 0.18));
     let contrasted = mix(vec3<f32>(luma), base_color, 1.22);
-    base_color = mix(base_color, contrasted, 0.55) * (1.0 - seams + paint);
+    base_color = mix(base_color, contrasted, 0.55) * (1.0 - seams + paint * legacy);
+
+    // Tokyo-3 façades for the procedural skyline: ribbon-window bands on
+    // armoured concrete, mullioned curtain glass mirroring the dusk sky,
+    // sparse lit panes per building. Fades out at distance (no moire).
+    let w_con = select(0.0, 1.0, pclass == CLASS_CONCRETE);
+    let w_gls = select(0.0, 1.0, pclass == CLASS_GLASS);
+    let pdetail = 1.0 - smoothstep(60.0, 170.0, length(frame_params.camera_pos.xyz - input.world_pos));
+    let bseed = input.uv.y;
+    let yy = input.world_pos.y;
+    let floor_h = 1.2;
+    let fy = fract(yy / floor_h);
+    let ribbon = smoothstep(0.14, 0.19, fy) * (1.0 - smoothstep(0.6, 0.65, fy));
+    let col_w = mix(0.42, 0.7, fract(bseed * 7.0));
+    let cu = along / col_w;
+    let mull = smoothstep(0.42, 0.5, abs(fract(cu) - 0.5));
+    let lit_h = hash31(vec3<f32>(floor(cu), floor(yy / floor_h), floor(bseed * 97.0)));
+    let lit_on = step(0.9 - 0.2 * fract(bseed * 13.0), lit_h);
+    let warm_or_cyan = mix(vec3<f32>(1.7, 0.95, 0.32), vec3<f32>(0.4, 1.0, 1.25), step(0.8, fract(bseed * 31.0 + lit_h * 7.0)));
+    let sky_refl = mix(vec3<f32>(0.34, 0.16, 0.2), vec3<f32>(0.1, 0.13, 0.4), smoothstep(2.0, 24.0, yy));
+    var proc_emit = vec3<f32>(0.0);
+    let band = w_con * ribbon * wall_amt * smoothstep(0.9, 1.5, yy) * pdetail;
+    let rib = band * (1.0 - mull);
+    base_color = mix(base_color, vec3<f32>(0.03, 0.085, 0.13), rib * 0.92);
+    proc_emit += rib * lit_on * warm_or_cyan * (0.35 + 0.45 * lit_h);
+    proc_emit += rib * (1.0 - lit_on) * sky_refl * 0.3;
+    let g_floor = smoothstep(0.455, 0.5, abs(fy - 0.5));
+    let g_mull = smoothstep(0.46, 0.5, abs(fract(along / 1.1) - 0.5));
+    let g_lines = 1.0 - 0.55 * w_gls * wall_amt * pdetail * max(g_floor, g_mull);
+    base_color *= g_lines;
+    let g_pane = w_gls * wall_amt * pdetail * ribbon * (1.0 - g_mull);
+    proc_emit += w_gls * wall_amt * g_lines * sky_refl * 0.5;
+    proc_emit += g_pane * lit_on * warm_or_cyan * 0.5;
 
     let mat = material_from_metallic_roughness(
         base_color,
@@ -413,7 +511,7 @@ fn raster_fs(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
     // Lit office windows on tall vertical façades only (y > ~3 m) so mech
     // plates are not stamped. Smaller, less regular panes: higher frequency,
     // per-floor stagger, per-pane size/occupancy — no per-pixel noise.
-    let facade = wall_amt * smoothstep(2.6, 3.5, input.world_pos.y);
+    let facade = legacy * wall_amt * smoothstep(2.6, 3.5, input.world_pos.y);
     let freq_x = 1.85;
     let freq_y = 1.55;
     let floor_id = floor(input.world_pos.y * freq_y);
@@ -431,14 +529,25 @@ fn raster_fs(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
     var window_col = mix(vec3<f32>(1.55, 0.82, 0.28), vec3<f32>(0.35, 0.95, 1.15), step(0.72, h2));
     window_col *= lit * (0.55 + 0.55 * h2);
 
-    var color = ambient + light + local + emissive + rim_col + window_col;
+    // Procedural towers: hemispheric sky fill so the shadow side reads cool
+    // blue-grey concrete (as in the Rebuild frames), not a black cut-out.
+    let hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+    let sky_fill = mat.diffuse_albedo * mix(vec3<f32>(0.14, 0.11, 0.12), vec3<f32>(0.24, 0.32, 0.5), hemi) * select(0.0, 1.0, pclass > 0);
+    var color = ambient + light + local + emissive + rim_col + window_col + proc_emit + sky_fill;
 
     // Light depth haze toward warm dusk. Lower density than the previous 0.38
     // wash so midtones stay a place, not a sodium fog.
     let dist = length(frame_params.camera_pos.xyz - input.world_pos);
     let fog_t = 1.0 - exp(-max(dist - 14.0, 0.0) * 0.018);
-    let fog_col = vec3<f32>(0.95, 0.38, 0.18);
-    color = mix(color, fog_col, clamp(fog_t, 0.0, 0.22));
+    // Near fog stays the warm street haze; far geometry melts into the
+    // sky colour behind it (same dusk_sky as the sky pass, at the horizon).
+    let to_p = input.world_pos - frame_params.camera_pos.xyz;
+    let sky_fog = dusk_sky(normalize(vec3<f32>(to_p.x, 0.03, to_p.z)), cam_low, frame_params.light_dir.xyz, false);
+    let far_fog = smoothstep(60.0, 300.0, dist);
+    let mid_fog = smoothstep(18.0, 110.0, dist);
+    let fog_col = mix(mix(vec3<f32>(0.95, 0.38, 0.18), sky_fog * vec3<f32>(0.42, 0.48, 0.62), mid_fog), sky_fog, far_fog);
+    let fog_amt = mix(clamp(fog_t, 0.0, 0.22) * mix(1.0, 0.65, mid_fog), 0.94, far_fog);
+    color = mix(color, fog_col, fog_amt);
 
     let mapped = color / (color + vec3<f32>(1.0));
     // Stronger midtone contrast in the street camera; surface overview keeps
@@ -535,23 +644,9 @@ fn raster_sky_fs(input: SkyOutput) -> @location(0) vec4<f32> {
                 color = color + tint2 * b2;
             }
         } else {
-            // Tokyo-3 twilight (pre-Reinhard): hot sodium horizon band, purple
-            // haze shelf, deep indigo zenith. Geofront-local overlay on Blade
-            // stock raster.wgsl — re-diff when bumping the blade-render pin.
-            let t = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
-            let sun_band = exp(-pow((dir.y + 0.04) / 0.14, 2.0));
-            // Battle camera looks into the dusk band from the street; the
-            // stock horizon bloom blew the canyon to noon. Ease the limb
-            // when the camera is low. Surface overview (cam_y ~18) keeps
-            // the full glow.
+            // Tokyo-3 twilight; the same function drives the distance fog.
             let cam_low = smoothstep(14.0, 5.0, sky_params.camera_pos.y);
-            let horizon = mix(vec3<f32>(2.8, 0.62, 0.12), vec3<f32>(0.85, 0.22, 0.08), cam_low);
-            let haze = mix(vec3<f32>(0.62, 0.22, 0.78), vec3<f32>(0.16, 0.06, 0.28), cam_low);
-            let zenith = vec3<f32>(0.01, 0.025, 0.1);
-            let low = mix(horizon, haze, smoothstep(0.0, 0.35, t));
-            color = mix(low, zenith, smoothstep(0.1, 1.0, t));
-            // Hotter limb along the dusk line (Eva city-battle glow).
-            color = color + vec3<f32>(3.4, 0.85, 0.18) * sun_band * mix(0.7, 0.12, cam_low);
+            color = dusk_sky(dir, cam_low, sky_params.light_dir.xyz, true);
         }
     }
     let mapped = color / (color + vec3<f32>(1.0));

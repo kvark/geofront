@@ -3,6 +3,7 @@
 mod base;
 mod characters;
 mod combat;
+mod procgen;
 mod render;
 mod ui;
 mod units;

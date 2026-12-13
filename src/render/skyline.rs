@@ -1,0 +1,187 @@
+//! Tokyo-3 skyline: turns the procgen city into Blade procedural models
+//! (no Kenney buildings) and animates the pop-up towers.
+//!
+//! Blade's procedural-model API has no mirrored visual for the inverted-hull
+//! ink, so the hull is its own geometry whose vertices carry
+//! bitangent_sign = HULL_FLAG; raster.wgsl reads that flag instead of the
+//! mirrored model matrix.
+
+use std::cell::RefCell;
+
+use glam::{Quat, Vec3};
+use log::info;
+
+use crate::procgen::skyline::{self as pg, LayerSet, PopupSpec};
+use crate::procgen::{Mesh, Surf};
+
+/// Vertex marker for ink-hull geometry (real bitangent signs are +-1); the
+/// shadow pass reads it per vertex.
+const HULL_FLAG: f32 = 2.0;
+/// Hull draws are flagged for the colour pass by an impossible metalness.
+const HULL_METALNESS: f32 = 8.0;
+
+type ModelHandle = blade_asset::Handle<blade_render::Model>;
+
+struct Models {
+    city: ModelHandle,
+    popups: Vec<ModelHandle>,
+}
+
+thread_local! {
+    // Models live as long as the engine; view switches respawn the Arena,
+    // so cache the GPU buffers instead of rebuilding them each time.
+    static MODELS: RefCell<Option<(pg::Skyline, Models)>> = const { RefCell::new(None) };
+}
+
+fn pack_snorm(v: Vec3) -> u32 {
+    let q = |f: f32| ((f.clamp(-1.0, 1.0) * 127.0).round() as i8 as u8) as u32;
+    q(v.x) | (q(v.y) << 8) | (q(v.z) << 16)
+}
+
+fn tangent_for(n: Vec3) -> Vec3 {
+    let helper = if n.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+    n.cross(helper).normalize_or_zero()
+}
+
+/// One Blade geometry per non-empty layer.
+fn geometries(set: &LayerSet) -> Vec<blade_render::ProceduralGeometry> {
+    set.layers()
+        .map(|(layer, mesh)| {
+            let spec = layer.spec();
+            let (vertices, indices) = convert(mesh);
+            blade_render::ProceduralGeometry {
+                name: layer.name().to_string(),
+                vertices,
+                indices,
+                base_color_factor: spec.color,
+                metalness: if mesh.hull { HULL_METALNESS } else { spec.metalness },
+                roughness: spec.roughness,
+                emissive_factor: spec.emissive,
+            }
+        })
+        .collect()
+}
+
+fn convert(mesh: &Mesh) -> (Vec<blade_render::Vertex>, Vec<u32>) {
+    let verts = mesh
+        .verts
+        .iter()
+        .map(|v| blade_render::Vertex {
+            position: v.pos.to_array(),
+            bitangent_sign: if mesh.hull { HULL_FLAG } else { 1.0 },
+            tex_coords: [v.surf.uv_tag(), v.seed],
+            normal: pack_snorm(v.normal),
+            tangent: pack_snorm(tangent_for(v.normal)),
+        })
+        .collect();
+    (verts, mesh.indices.clone())
+}
+
+struct Popup {
+    spec: PopupSpec,
+    handle: blade_engine::ObjectHandle,
+}
+
+pub struct Skyline {
+    handles: Vec<blade_engine::ObjectHandle>,
+    popups: Vec<Popup>,
+    t: f32,
+}
+
+fn transform(pos: Vec3) -> blade_engine::Transform {
+    let q = Quat::IDENTITY;
+    blade_engine::Transform {
+        position: pos.into(),
+        orientation: mint::Quaternion { s: q.w, v: [q.x, q.y, q.z].into() },
+    }
+}
+
+impl Skyline {
+    pub fn spawn(engine: &mut blade_engine::Engine) -> Self {
+        MODELS.with(|cell| {
+            let mut cache = cell.borrow_mut();
+            if cache.is_none() {
+                let sky = pg::build();
+                info!(
+                    "Skyline: {} city triangles, {} pop-up towers",
+                    sky.city.triangle_count(),
+                    sky.popups.len()
+                );
+                let city = engine.create_model("tokyo3-city", geometries(&sky.city));
+                let popups = sky
+                    .popup_models
+                    .iter()
+                    .enumerate()
+                    .map(|(i, set)| engine.create_model(&format!("tokyo3-popup-{i}"), geometries(set)))
+                    .collect();
+                *cache = Some((sky, Models { city, popups }));
+            }
+            let (sky, models) = cache.as_ref().expect("skyline models");
+            let mut handles = Vec::new();
+            handles.push(engine.add_object_with_model(
+                "tokyo3-city",
+                models.city,
+                transform(Vec3::ZERO),
+                blade_engine::DynamicInput::Empty,
+            ));
+            let mut popups = Vec::new();
+            for spec in &sky.popups {
+                let pos = Vec3::new(spec.pos.x, spec.base_y(spec.extension(0.0)), spec.pos.z);
+                let handle = engine.add_object_with_model(
+                    "tokyo3-popup",
+                    models.popups[spec.variant],
+                    transform(pos),
+                    blade_engine::DynamicInput::SetPosition,
+                );
+                popups.push(Popup { spec: *spec, handle });
+            }
+            Self { handles, popups, t: 0.0 }
+        })
+    }
+
+    /// Slide each pop-up tower along its shaft. Cheap: one teleport per tower.
+    pub fn tick(&mut self, engine: &mut blade_engine::Engine, dt: f32) {
+        self.t += dt;
+        for p in &self.popups {
+            let e = p.spec.extension(self.t);
+            let pos = Vec3::new(p.spec.pos.x, p.spec.base_y(e), p.spec.pos.z);
+            engine.teleport_object(p.handle, transform(pos));
+        }
+    }
+
+    pub fn clear(&mut self, engine: &mut blade_engine::Engine) {
+        for h in self.handles.drain(..) {
+            engine.remove_object(h);
+        }
+        for p in self.popups.drain(..) {
+            engine.remove_object(p.handle);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_scale_matches_render_cell() {
+        assert_eq!(pg::CELL, super::super::CELL);
+    }
+
+    #[test]
+    fn snorm_packs_axes() {
+        assert_eq!(pack_snorm(Vec3::X) & 0xff, 127);
+        assert_eq!((pack_snorm(Vec3::Y) >> 8) & 0xff, 127);
+        assert_eq!((pack_snorm(-Vec3::Z) >> 16) & 0xff, 0x81);
+    }
+
+    #[test]
+    fn hull_vertices_carry_the_flag_and_plain_class() {
+        let mut m = Mesh::default();
+        m.cuboid(Vec3::ZERO, Vec3::ONE, Surf::Concrete, 0.3);
+        let (plain, _) = convert(&m);
+        assert!(plain.iter().all(|v| v.bitangent_sign == 1.0 && v.tex_coords[0] == Surf::Concrete.uv_tag()));
+        let (hull, _) = convert(&m.to_hull());
+        assert!(hull.iter().all(|v| v.bitangent_sign == HULL_FLAG && v.tex_coords[0] == Surf::Plain.uv_tag()));
+    }
+}
