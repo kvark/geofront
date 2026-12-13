@@ -139,6 +139,29 @@ impl Skyline {
         })
     }
 
+    /// Aircraft beacon caps (tall ones), one point per lamp, for the blink FX.
+    pub fn beacon_points(min_y: f32, max: usize) -> Vec<Vec3> {
+        MODELS.with(|cell| {
+            let cache = cell.borrow();
+            let Some((sky, _)) = cache.as_ref() else { return Vec::new() };
+            let mesh = sky.city.get(pg::Layer::Beacon);
+            let mut pts: Vec<(Vec3, f32)> = Vec::new();
+            for v in mesh.verts.iter().filter(|v| v.pos.y >= min_y) {
+                match pts.iter_mut().find(|(c, n)| (*c / *n - v.pos).length() < 0.9) {
+                    Some((c, n)) => {
+                        *c += v.pos;
+                        *n += 1.0;
+                    }
+                    None => pts.push((v.pos, 1.0)),
+                }
+            }
+            let mut out: Vec<Vec3> = pts.into_iter().map(|(c, n)| c / n + Vec3::Y * 0.25).collect();
+            out.sort_by(|a, b| b.y.partial_cmp(&a.y).unwrap_or(std::cmp::Ordering::Equal));
+            out.truncate(max);
+            out
+        })
+    }
+
     /// Slide each pop-up tower along its shaft. Cheap: one teleport per tower.
     pub fn tick(&mut self, engine: &mut blade_engine::Engine, dt: f32) {
         self.t += dt;
