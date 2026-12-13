@@ -32,8 +32,8 @@ const SHOCK_R: [f32; 4] = [1.4, 2.8, 4.3, 5.8];
 const FLARE_R: [f32; 3] = [0.42, 0.66, 0.95];
 const DIM_R: [f32; 4] = [0.3, 0.4, 0.52, 0.68];
 const PILLAR_H: f32 = 24.0;
-const BAR_Y: f32 = 9.6;
-const BAR_HALF: f32 = 2.7;
+const BAR_Y: f32 = 8.0;
+const BAR_HALF: f32 = 3.0;
 /// Beacon halo radii: small in the street, big for the surface overview.
 const BLINK_R: [f32; 3] = [0.32, 0.8, 1.5];
 /// Seconds the cross blast lives: rise, hold, launch.
@@ -181,7 +181,7 @@ fn build_models(engine: &mut blade_engine::Engine) -> Vec<ModelHandle> {
     m.cuboid(Vec3::new(-0.1, BAR_Y - 0.05, -BAR_HALF - 0.2), Vec3::new(0.1, BAR_Y + 0.05, BAR_HALF + 0.2), Surf::Lamp, 0.5);
     add(engine, "fx-cross-core", glow([6.5, 5.6, 5.0]), m);
     let mut m = Mesh::default();
-    m.sphere(Vec3::ZERO, 2.4, 5, 8, Surf::Lamp, 0.5);
+    m.sphere(Vec3::ZERO, 1.5, 5, 8, Surf::Lamp, 0.5);
     add(engine, "fx-flash", glow([6.0, 4.4, 3.6]), m);
     out
 }
@@ -401,6 +401,9 @@ impl Fx {
                 }
             }
         }
+        if severed {
+            log::info!("FX: unit {id} lost a limb at {:.1}s", self.t);
+        }
         self.burst(at, -dir + Vec3::Y * 0.3, if severed { 26 } else { 16 }, if severed { 9 } else { 5 }, hot);
         if angel && vis.rig.core().is_some() {
             self.flares.push((id, 0.0));
@@ -583,8 +586,8 @@ impl Fx {
             self.place(engine, Shape::Cross, b.pos + Vec3::Y * y, b.rot, rim);
             let w = (1.15 * flick * heat + 0.15).max(0.0);
             self.place(engine, Shape::CrossCore, b.pos + Vec3::Y * y, b.rot, [w, w * 0.96, w * 0.92, FX_TAG]);
-            if a < 0.45 {
-                let k = a / 0.45;
+            if a < 0.3 {
+                let k = a / 0.3;
                 let f = (1.0 - k) * (1.0 - k) * 1.1 + 0.05;
                 self.place(engine, Shape::Flash, b.pos + Vec3::Y * 0.9, Quat::IDENTITY, [f, f * 0.9, f * 0.85, FX_TAG]);
             }
