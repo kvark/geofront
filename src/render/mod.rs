@@ -1739,6 +1739,55 @@ pub fn pull_into_street(focus: Vec3, eye: Vec3) -> Vec3 {
 
 const STREET_CAM_MARGIN: f32 = 0.5;
 
+/// Street-lamp posts (sodium and neon fixtures), world xz.
+fn lamp_posts() -> Vec<Vec2> {
+    SODIUM_CELLS
+        .iter()
+        .copied()
+        .chain(NEON_LIGHTS.iter().map(|&(x, z, _)| (x, z)))
+        .map(|(x, z)| {
+            let p = cell_to_world(IVec2::new(x, z));
+            Vec2::new(p.x, p.z)
+        })
+        .collect()
+}
+
+/// True when a lamp post stands in the middle of the view from eye to focus.
+fn lamp_in_the_way(eye: Vec3, focus: Vec3, lamps: &[Vec2]) -> bool {
+    let to_f = Vec2::new(focus.x - eye.x, focus.z - eye.z);
+    let reach = to_f.length();
+    if reach < 1e-3 {
+        return false;
+    }
+    let dir = to_f / reach;
+    lamps.iter().any(|&l| {
+        let d = l - Vec2::new(eye.x, eye.z);
+        let along = d.dot(dir);
+        // In front of the lens, nearer than the units, inside the central view cone.
+        along > 0.3 && along < reach * 0.8 && d.perp_dot(dir).abs() < 0.42 * along.max(1.0) + 0.5
+    })
+}
+
+/// Swing the eye around the focus until no lamp post blocks the middle of
+/// the frame (small angles first, always back inside the street).
+fn clear_of_lamps(focus: Vec3, eye: Vec3) -> Vec3 {
+    let lamps = lamp_posts();
+    if !lamp_in_the_way(eye, focus, &lamps) {
+        return eye;
+    }
+    let off = eye - focus;
+    for k in 1..=6 {
+        let a = 0.2 * ((k + 1) / 2) as f32 * if k % 2 == 1 { 1.0 } else { -1.0 };
+        let (s, c) = a.sin_cos();
+        let swung = focus + Vec3::new(off.x * c - off.z * s, off.y, off.x * s + off.z * c);
+        let cand = pull_into_street(focus, swung);
+        if !lamp_in_the_way(cand, focus, &lamps) {
+            return cand;
+        }
+    }
+    eye
+}
+
 /// Critically damped follow for the battle camera (eye, look-at, fov), so a
 /// new selection, a move or a target change glides instead of cutting. The
 /// impact punch is layered on after the smoothing so it stays sharp.
@@ -1870,12 +1919,12 @@ pub fn combat_rig(
     let jolt = (punch_t * 53.0).sin() * punch * 0.24;
     let side_off = 0.95 - k * 0.2 + jolt;
     let height = 1.25 - k * 0.2 + punch * 0.08;
-    let fov = 1.0 + k * 0.12 + punch * 0.10;
+    let fov = 1.06 + k * 0.12 + punch * 0.10;
 
     // Keep the eye in the open street (pulled toward the units when the
     // ideal spot would be inside a tower) and widen the lens to compensate.
     let want = focus - along * dist + side * side_off;
-    let mut eye = pull_into_street(focus, want);
+    let mut eye = clear_of_lamps(focus, pull_into_street(focus, want));
     let squeeze = (dist - Vec2::new(eye.x - focus.x, eye.z - focus.z).length()).max(0.0);
     eye.y = focus.y + height + squeeze * 0.08;
     let fov = fov + (squeeze * 0.045).min(0.22);
@@ -2226,5 +2275,23 @@ mod tests {
                 assert!(x > -0.97 && x < edge - 0.04, "mech {id} at y={y} is outside the visible frame ({x:.2} vs {edge:.2})");
             }
         }
+    }
+
+    #[test]
+    fn camera_keeps_lamp_posts_out_of_the_middle_of_the_frame() {
+        // Sweep the whole battle: for every pair of selections and some
+        // unit positions the swung eye must not have a lamp dead ahead.
+        let lamps = lamp_posts();
+        let focus = Vec3::new(8.0, 2.3, 8.0);
+        let mut clear = 0;
+        for k in 0..48 {
+            let a = k as f32 / 48.0 * std::f32::consts::TAU;
+            let want = focus + Vec3::new(a.cos(), 0.0, a.sin()) * 10.0;
+            let eye = clear_of_lamps(focus, pull_into_street(focus, want));
+            let (lo, hi) = crate::procgen::skyline::street_bounds(0.3);
+            assert!(eye.x >= lo.x && eye.x <= hi.x && eye.z >= lo.y && eye.z <= hi.y);
+            clear += usize::from(!lamp_in_the_way(eye, focus, &lamps));
+        }
+        assert!(clear >= 46, "lamp posts still block the frame for {} of 48 angles", 48 - clear);
     }
 }

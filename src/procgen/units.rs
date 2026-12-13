@@ -66,6 +66,10 @@ pub enum UL {
     Eye,
     /// The hot red-orange core.
     Core,
+    /// Deep red halo behind the core.
+    Corona,
+    /// Yellow-white hot spot in the middle of the core.
+    CoreHot,
     /// Umbilical cable.
     Cable,
     /// Light whips.
@@ -74,7 +78,7 @@ pub enum UL {
     Ink,
 }
 
-pub const ULAYERS: [UL; 11] = [
+pub const ULAYERS: [UL; 13] = [
     UL::Plate,
     UL::Plate2,
     UL::Dark,
@@ -83,6 +87,8 @@ pub const ULAYERS: [UL; 11] = [
     UL::Glow,
     UL::Eye,
     UL::Core,
+    UL::Corona,
+    UL::CoreHot,
     UL::Cable,
     UL::Whip,
     UL::Ink,
@@ -99,6 +105,8 @@ impl UL {
             UL::Glow => "glow",
             UL::Eye => "eye",
             UL::Core => "core",
+            UL::Corona => "corona",
+            UL::CoreHot => "core-hot",
             UL::Cable => "cable",
             UL::Whip => "whip",
             UL::Ink => "ink",
@@ -145,6 +153,8 @@ impl UL {
                 }
             }
             UL::Core => m([1.0; 3], 0.0, 1.0, [6.0, 0.2, 0.05]),
+            UL::Corona => m([1.0; 3], 0.0, 1.0, [2.7, 0.08, 0.04]),
+            UL::CoreHot => m([1.0; 3], 0.0, 1.0, [9.0, 5.2, 1.4]),
             UL::Cable => m([1.0; 3], 0.0, 1.0, [2.3, 0.3, 0.15]),
             UL::Whip => m([1.0; 3], 0.0, 1.0, [2.8, 1.8, 3.8]),
             UL::Ink => m([0.0; 3], 0.0, 1.0, [0.0; 3]),
@@ -185,7 +195,7 @@ impl UnitSet {
     fn bake_hull(&mut self) {
         let mut all = Mesh::default();
         for l in ULAYERS {
-            if matches!(l, UL::Whip | UL::Ink | UL::Eye) {
+            if matches!(l, UL::Whip | UL::Ink | UL::Eye | UL::Corona | UL::CoreHot) {
                 continue;
             }
             all.append(self.get(l));
@@ -207,6 +217,12 @@ impl UnitSet {
     }
     fn spike(&mut self, l: UL, base: Vec3, tip: Vec3, hu: Vec3, hv: Vec3) {
         self.meshes[l.idx()].spike(base, tip, hu, hv, Surf::Unit, 0.5);
+    }
+    /// A core: deep red halo behind, orange body, hot centre poking out.
+    fn core(&mut self, c: Vec3, r: f32) {
+        self.ball(UL::Corona, c - Vec3::Z * r * 0.5, r * 1.22);
+        self.ball(UL::Core, c, r);
+        self.ball(UL::CoreHot, c + Vec3::Z * r * 0.55, r * 0.55);
     }
     fn ball(&mut self, l: UL, c: Vec3, r: f32) {
         self.meshes[l.idx()].sphere(c, r, 8, 12, Surf::Unit, 0.5);
@@ -446,7 +462,7 @@ fn sachiel() -> Rig {
             s.block(UL::Bone, v(0.0, y, 0.2 + (y - 2.6) * 0.24), v(w, 0.022, 0.05));
         }
         let cc = v(0.0, 3.0, 0.5);
-        s.ball(UL::Core, cc, 0.31);
+        s.core(cc, 0.31);
         for k in 0..7 {
             let a = k as f32 / 7.0 * std::f32::consts::TAU + 0.2;
             let (ca, sa) = (a.cos(), a.sin());
@@ -584,7 +600,7 @@ fn shamshel() -> Rig {
             let x = k as f32 * 0.13;
             s.spike(UL::Bone, v(x, 0.05, 0.4), v(x, -0.42, 0.52), v(0.035, 0.0, 0.0), v(0.0, 0.0, 0.04));
         }
-        s.ball(UL::Core, v(0.0, 0.14, 0.46), 0.2);
+        s.core(v(0.0, 0.14, 0.46), 0.2);
         s.block(UL::Dark, v(0.0, 0.3, 0.4), v(0.32, 0.03, 0.02));
         s.spike(UL::Bone, v(0.0, 0.36, 0.0), v(0.0, 0.72, -0.2), v(0.07, 0.0, 0.0), v(0.0, 0.0, 0.07));
     });
