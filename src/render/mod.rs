@@ -6,7 +6,7 @@ mod units;
 
 use std::collections::HashMap;
 
-use glam::{IVec2, Mat4, Quat, Vec3};
+use glam::{IVec2, Mat4, Quat, Vec2, Vec3};
 use log::info;
 
 use crate::combat::Mission;
@@ -207,6 +207,13 @@ struct MechVisual {
     alien: Option<AlienKind>,
     pos: Vec3,
     yaw: f32,
+    /// Yaw angular velocity for the critically damped turn.
+    yaw_vel: f32,
+    /// Ground speed (units/s) along the eased walk.
+    speed: f32,
+    /// Smoothed forward lean from acceleration (+ speeding up, - braking).
+    lean: f32,
+    /// Walk phase in radians, advanced by distance travelled.
     bob: f32,
     /// Wind-up before the Punch clip / forward lunge.
     telegraph: f32,
@@ -768,17 +775,26 @@ impl Arena {
             };
             let to_target = target - vis.pos;
             let dist = to_target.length();
-            let speed = if mech.destroyed { 5.0 } else { 9.0 };
+            // Eased walk: accelerate, cruise, then brake so the feet arrive
+            // as the unit does. Wrecks just sink at a gentler pace.
+            let prev_speed = vis.speed;
             if dist > 0.02 {
-                vis.pos += to_target.normalize() * (speed * dt).min(dist);
+                let (cruise, accel, brake) = if mech.destroyed { (5.0, 30.0, 30.0) } else { (WALK_SPEED, WALK_ACCEL, WALK_BRAKE) };
+                let allowed = (2.0 * brake * dist).sqrt().min(cruise);
+                vis.speed = (vis.speed + accel * dt).min(allowed).max(0.6_f32.min(allowed));
+                let step = (vis.speed * dt).min(dist);
+                vis.pos += to_target / dist * step;
                 if !mech.destroyed {
-                    vis.bob += dt * 10.0;
+                    vis.bob += step * WALK_PHASE_PER_UNIT;
                 }
             } else {
                 vis.pos = target;
-                vis.bob *= (1.0 - dt * 8.0).max(0.0);
+                vis.speed = 0.0;
             }
+            let accel_now = if dt > 1e-4 { (vis.speed - prev_speed) / dt } else { 0.0 };
+            vis.lean += ((accel_now / WALK_ACCEL).clamp(-1.0, 1.0) - vis.lean) * (1.0 - (-8.0 * dt).exp());
 
+            // Critically damped turn: eases in and out instead of a snap.
             let want_yaw = mech.facing.yaw();
             let mut dy = want_yaw - vis.yaw;
             while dy > std::f32::consts::PI {
@@ -788,7 +804,9 @@ impl Arena {
                 dy += std::f32::consts::TAU;
             }
             if !vis.death_locked {
-                vis.yaw += dy * (1.0 - (-12.0 * dt).exp());
+                let (rest, vel) = damp_step(-dy, vis.yaw_vel, 0.16, dt);
+                vis.yaw += dy + rest;
+                vis.yaw_vel = vel;
             }
 
             // Telegraph → strike transition.
@@ -811,22 +829,18 @@ impl Arena {
                 vis.hit = (vis.hit - dt).max(0.0);
             }
 
-            let bob_y = if mech.destroyed {
-                0.0
-            } else {
-                vis.bob.sin() * 0.08 * (dist * 2.0).min(1.0)
-            };
-
-            // Wind-up leans back; strike lunges forward then recovers.
+            // Wind-up eases back; the strike eases out of that pose into the
+            // lunge and then recovers, so there is no pop at the hand-over.
+            let rear = -vis.lunge_amp * 0.35;
             let lean = if vis.telegraph > 0.0 {
                 let t = 1.0 - (vis.telegraph / vis.telegraph_duration.max(0.01));
-                -vis.lunge_amp * 0.35 * t
+                rear * smooth01(t)
             } else if vis.punch > 0.0 {
                 let t = (1.0 - vis.punch / vis.punch_duration.max(0.01)).clamp(0.0, 1.0);
                 if t < 0.4 {
-                    (t / 0.4) * vis.lunge_amp
+                    rear + (vis.lunge_amp - rear) * smooth01(t / 0.4)
                 } else {
-                    (1.0 - (t - 0.4) / 0.6) * vis.lunge_amp
+                    vis.lunge_amp * (1.0 - smooth01((t - 0.4) / 0.6))
                 }
             } else {
                 0.0
@@ -836,16 +850,17 @@ impl Arena {
             } else {
                 Vec3::ZERO
             };
-            let pos = vis.pos + Vec3::Y * bob_y + vis.punch_dir * lean + knock;
+            let pos = vis.pos + vis.punch_dir * lean + knock;
             let q = Quat::from_rotation_y(vis.yaw);
             let _ = q;
             vis.t += dt;
-            let walking = !mech.destroyed && dist > 0.08;
-            vis.moving += ((if walking { 1.0 } else { 0.0 }) - vis.moving) * (1.0 - (-14.0 * dt).exp());
+            let walking = if mech.destroyed { 0.0 } else { (vis.speed / (WALK_SPEED * 0.55)).min(1.0) };
+            vis.moving += (walking - vis.moving) * (1.0 - (-14.0 * dt).exp());
             let anim = crate::procgen::units::Anim {
                 t: vis.t,
                 walk: vis.bob,
                 moving: vis.moving,
+                lean: vis.lean,
                 wind: if vis.telegraph > 0.0 { 1.0 - vis.telegraph / vis.telegraph_duration.max(0.01) } else { 0.0 },
                 strike: if vis.punch > 0.0 { 1.0 - vis.punch / vis.punch_duration.max(0.01) } else { -1.0 },
                 hit: if vis.hit > 0.0 { impact_envelope(vis.hit, vis.hit_duration) } else { 0.0 },
@@ -1595,6 +1610,9 @@ fn spawn_mech(engine: &mut blade_engine::Engine, mech: &Mech) -> MechVisual {
         alien: mech.alien,
         pos,
         yaw,
+        yaw_vel: 0.0,
+        speed: 0.0,
+        lean: 0.0,
         bob: 0.0,
         telegraph: 0.0,
         telegraph_duration: 0.22,
@@ -1611,6 +1629,29 @@ fn spawn_mech(engine: &mut blade_engine::Engine, mech: &Mech) -> MechVisual {
         death_age: 0.0,
         death_frozen: false,
     }
+}
+
+/// Ground speed cap, acceleration and braking of the eased walk (units/s, units/s^2).
+const WALK_SPEED: f32 = 7.0;
+const WALK_ACCEL: f32 = 26.0;
+const WALK_BRAKE: f32 = 20.0;
+/// Walk-cycle radians per world unit travelled (one step per grid cell).
+const WALK_PHASE_PER_UNIT: f32 = 1.6;
+
+fn smooth01(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// One critically damped spring step. 'change' is current minus target;
+/// returns the new current-minus-target and the new velocity. smooth_time is
+/// roughly the time to close most of the gap; stable for any dt.
+fn damp_step(change: f32, vel: f32, smooth_time: f32, dt: f32) -> (f32, f32) {
+    let omega = 2.0 / smooth_time.max(1e-3);
+    let x = omega * dt;
+    let k = 1.0 / (1.0 + x + 0.48 * x * x + 0.235 * x * x * x);
+    let temp = (vel + omega * change) * dt;
+    ((change + temp) * k, (vel - omega * temp) * k)
 }
 
 fn frame_camera(eye: Vec3, focus: Vec3, fov_y: f32) -> blade_engine::FrameCamera {
@@ -1640,6 +1681,129 @@ pub fn combat_camera(
     impact_t: f32,
     punch_t: f32,
 ) -> blade_engine::FrameCamera {
+    combat_rig(mission, selected_player, selected_enemy, impact_t, punch_t, CamView::default()).frame()
+}
+
+/// The 3D area is the window minus the right-hand HUD panel, which overlays
+/// the scene. The camera aims at the middle of the visible part.
+#[derive(Clone, Copy, Debug)]
+pub struct CamView {
+    /// Window width / height.
+    pub aspect: f32,
+    /// Fraction of the window width covered by the HUD on the right.
+    pub hud_frac: f32,
+}
+
+impl Default for CamView {
+    fn default() -> Self {
+        Self { aspect: 1100.0 / 720.0, hud_frac: 360.0 / 1100.0 }
+    }
+}
+
+/// Eye, look-at point and field of view of a camera, before damping.
+#[derive(Clone, Copy, Debug)]
+pub struct CamRig {
+    pub eye: Vec3,
+    pub focus: Vec3,
+    pub fov: f32,
+}
+
+impl CamRig {
+    pub fn frame(self) -> blade_engine::FrameCamera {
+        frame_camera(self.eye, self.focus, self.fov)
+    }
+}
+
+/// World height the battle camera aims at: about mid-body for the tall
+/// Evas and Angels (heads and cores stay in frame).
+const CAM_FOCUS_Y: f32 = 2.3;
+
+/// Pull a camera eye toward its focus until it sits inside the open street.
+/// The fight grid is ringed by towers, so an eye inside the street rectangle
+/// is never inside a wall and never has one between it and the units.
+pub fn pull_into_street(focus: Vec3, eye: Vec3) -> Vec3 {
+    let (lo, hi) = crate::procgen::skyline::street_bounds(STREET_CAM_MARGIN);
+    let f = Vec2::new(focus.x.clamp(lo.x, hi.x), focus.z.clamp(lo.y, hi.y));
+    let d = Vec2::new(eye.x, eye.z) - f;
+    let mut t = 1.0_f32;
+    for (dv, fv, l, h) in [(d.x, f.x, lo.x, hi.x), (d.y, f.y, lo.y, hi.y)] {
+        if dv > 1e-5 {
+            t = t.min((h - fv) / dv);
+        } else if dv < -1e-5 {
+            t = t.min((l - fv) / dv);
+        }
+    }
+    let p = f + d * t.max(0.0);
+    Vec3::new(p.x, eye.y, p.y)
+}
+
+const STREET_CAM_MARGIN: f32 = 0.5;
+
+/// Critically damped follow for the battle camera (eye, look-at, fov), so a
+/// new selection, a move or a target change glides instead of cutting. The
+/// impact punch is layered on after the smoothing so it stays sharp.
+#[derive(Default)]
+pub struct CamSmoother {
+    state: Option<(CamRig, Vec3, Vec3, f32)>,
+}
+
+fn smooth_damp_vec(cur: Vec3, goal: Vec3, vel: &mut Vec3, smooth_time: f32, dt: f32) -> Vec3 {
+    let mut out = cur;
+    let mut v = [vel.x, vel.y, vel.z];
+    let (c, g) = ([cur.x, cur.y, cur.z], [goal.x, goal.y, goal.z]);
+    let mut o = [0.0f32; 3];
+    for i in 0..3 {
+        let (e, nv) = damp_step(c[i] - g[i], v[i], smooth_time, dt);
+        o[i] = g[i] + e;
+        v[i] = nv;
+    }
+    out.x = o[0];
+    out.y = o[1];
+    out.z = o[2];
+    *vel = Vec3::new(v[0], v[1], v[2]);
+    out
+}
+
+impl CamSmoother {
+    pub fn step(
+        &mut self,
+        mission: &Mission,
+        selected_player: u32,
+        selected_enemy: u32,
+        impact_t: f32,
+        punch_t: f32,
+        view: CamView,
+        dt: f32,
+    ) -> blade_engine::FrameCamera {
+        let base = combat_rig(mission, selected_player, selected_enemy, impact_t, 0.0, view);
+        let full = combat_rig(mission, selected_player, selected_enemy, impact_t, punch_t, view);
+        let (mut cur, mut v_eye, mut v_focus, mut v_fov) = self.state.unwrap_or((base, Vec3::ZERO, Vec3::ZERO, 0.0));
+        let dt = dt.clamp(0.0, 0.25);
+        cur.eye = smooth_damp_vec(cur.eye, base.eye, &mut v_eye, 0.5, dt);
+        cur.focus = smooth_damp_vec(cur.focus, base.focus, &mut v_focus, 0.38, dt);
+        let (e, nv) = damp_step(cur.fov - base.fov, v_fov, 0.4, dt);
+        cur.fov = base.fov + e;
+        v_fov = nv;
+        cur.eye = pull_into_street(cur.focus, cur.eye);
+        self.state = Some((cur, v_eye, v_focus, v_fov));
+        // Punch kick: the difference between the punched and calm rigs.
+        CamRig {
+            eye: cur.eye + (full.eye - base.eye),
+            focus: cur.focus + (full.focus - base.focus),
+            fov: cur.fov + (full.fov - base.fov),
+        }
+        .frame()
+    }
+}
+
+pub fn combat_rig(
+    mission: &Mission,
+    selected_player: u32,
+    selected_enemy: u32,
+    impact_t: f32,
+    punch_t: f32,
+    view: CamView,
+) -> CamRig {
     let player = mission
         .mechs
         .iter()
@@ -1688,7 +1852,7 @@ pub fn combat_camera(
     }
     let side = along.cross(Vec3::Y).normalize_or_zero();
 
-    let focus = center + Vec3::Y * 1.35;
+    let focus = center + Vec3::Y * CAM_FOCUS_Y;
     let radius = pts
         .iter()
         .map(|q| Vec3::new(q.x - center.x, 0.0, q.z - center.z).length())
@@ -1702,15 +1866,26 @@ pub fn combat_camera(
     // Lower ¾ anime combat frame: stay in the canyon, pull back so the
     // full group fits, and keep the side offset modest so the far Angel
     // stays in front of the camera. Punch is a sharp FOV/dolly jolt.
-    let dist = (8.5 + radius * 0.22 - k * 1.6 - punch * 0.7).clamp(7.6, 11.4);
+    let dist = (10.4 + radius * 0.24 - k * 1.6 - punch * 0.7).clamp(9.0, 13.6);
     let jolt = (punch_t * 53.0).sin() * punch * 0.24;
     let side_off = 0.95 - k * 0.2 + jolt;
-    let height = 1.95 - k * 0.2 + punch * 0.08;
-    let fov = 0.88 + k * 0.12 + punch * 0.10;
+    let height = 1.25 - k * 0.2 + punch * 0.08;
+    let fov = 1.0 + k * 0.12 + punch * 0.10;
 
-    let eye = focus - along * dist + side * side_off + Vec3::Y * height;
-    // Look toward upper façades / dusk band for anime street sillhouette.
-    frame_camera(eye, focus + Vec3::Y * (1.05 + k * 0.45), fov)
+    // Keep the eye in the open street (pulled toward the units when the
+    // ideal spot would be inside a tower) and widen the lens to compensate.
+    let want = focus - along * dist + side * side_off;
+    let mut eye = pull_into_street(focus, want);
+    let squeeze = (dist - Vec2::new(eye.x - focus.x, eye.z - focus.z).length()).max(0.0);
+    eye.y = focus.y + height + squeeze * 0.08;
+    let fov = fov + (squeeze * 0.045).min(0.22);
+    // Look slightly above mid-body toward the upper façades and dusk band.
+    // Aim past the units so they sit in the visible part of the window
+    // (left of the HUD): shift by the HUD's half width, in world units at
+    // the focus distance, along the camera's right.
+    let reach = (fov * 0.5).tan() * view.aspect * (eye - focus).length();
+    let shift = side * (view.hud_frac * reach);
+    CamRig { eye: eye + shift * 0.35, focus: focus + shift + Vec3::Y * (0.2 + k * 0.4), fov }
 }
 
 /// Elevated city overview cameras — also used to seed FlyCam.
@@ -1970,6 +2145,86 @@ mod tests {
                 d > 0.50,
                 "mech {id} is not in the default battle frame (dot={d:.3})"
             );
+        }
+    }
+
+    #[test]
+    fn damped_step_converges_without_overshoot() {
+        let (mut change, mut vel) = (-3.0_f32, 0.0_f32);
+        let mut prev = change.abs();
+        for _ in 0..240 {
+            let (c, v) = damp_step(change, vel, 0.4, 1.0 / 60.0);
+            change = c;
+            vel = v;
+            assert!(change <= 1e-4, "overshot the target: {change}");
+            assert!(change.abs() <= prev + 1e-5);
+            prev = change.abs();
+        }
+        assert!(change.abs() < 0.01, "did not settle: {change}");
+        // A huge frame must not blow up either.
+        let (c, v) = damp_step(5.0, 0.0, 0.3, 10.0);
+        assert!(c.is_finite() && v.is_finite() && c.abs() < 5.0);
+    }
+
+    #[test]
+    fn camera_eye_never_leaves_the_open_street() {
+        let (lo, hi) = crate::procgen::skyline::street_bounds(0.3);
+        let focus = Vec3::new(7.0, 2.4, 8.0);
+        for k in 0..64 {
+            let a = k as f32 / 64.0 * std::f32::consts::TAU;
+            let want = focus + Vec3::new(a.cos(), 0.0, a.sin()) * 30.0;
+            let eye = pull_into_street(focus, want);
+            assert!(eye.x >= lo.x && eye.x <= hi.x && eye.z >= lo.y && eye.z <= hi.y, "eye {eye:?} outside the street");
+            // Still on the same ray from the focus.
+            let (d0, d1) = (want - focus, eye - focus);
+            assert!(d0.x * d1.z - d0.z * d1.x < 0.01 * d0.length() * d1.length().max(1.0));
+        }
+    }
+
+    #[test]
+    fn smoothed_camera_stays_in_the_street_through_a_target_change() {
+        let mission = Mission::new_skirmish();
+        let (lo, hi) = crate::procgen::skyline::street_bounds(0.3);
+        let mut sm = CamSmoother::default();
+        for i in 0..400 {
+            // Flip selections halfway: the camera must glide, not jump.
+            let (p, e) = if i < 200 { (0, 10) } else { (1, 11) };
+            let cam = sm.step(&mission, p, e, 0.0, 0.0, CamView::default(), 1.0 / 30.0);
+            let eye = Vec3::from(cam.transform.position);
+            assert!(eye.x >= lo.x && eye.x <= hi.x && eye.z >= lo.y && eye.z <= hi.y, "eye {eye:?}");
+            assert!(eye.y > 1.0 && eye.y < 8.0);
+        }
+    }
+
+    #[test]
+    fn camera_frames_heads_and_cores_of_the_tall_units() {
+        let mission = Mission::new_skirmish();
+        let cam = combat_camera(&mission, 0, 10, 0.0, 0.0);
+        let eye = Vec3::from(cam.transform.position);
+        let q = Quat::from_xyzw(
+            cam.transform.orientation.v.x,
+            cam.transform.orientation.v.y,
+            cam.transform.orientation.v.z,
+            cam.transform.orientation.s,
+        );
+        let (fwd, up) = (q * -Vec3::Z, q * Vec3::Y);
+        let half_v = (cam.fov_y * 0.5).tan();
+        for id in [0_u32, 1, 10, 11] {
+            let m = mission.mech(id).unwrap();
+            let top = if m.team == Team::Player { 4.6 } else { 5.6 };
+            for y in [0.6, top] {
+                let p = cell_to_world(m.position) + Vec3::Y * y;
+                let d = p - eye;
+                let depth = d.dot(fwd);
+                assert!(depth > 0.5);
+                let v = d.dot(up) / depth / half_v;
+                assert!(v.abs() < 0.92, "mech {id} at y={y} leaves the frame vertically ({v:.2})");
+                // Horizontally inside the part of the window left of the HUD.
+                let right = fwd.cross(up);
+                let x = d.dot(right) / depth / (half_v * CamView::default().aspect);
+                let edge = 1.0 - 2.0 * CamView::default().hud_frac;
+                assert!(x > -0.97 && x < edge - 0.04, "mech {id} at y={y} is outside the visible frame ({x:.2} vs {edge:.2})");
+            }
         }
     }
 }

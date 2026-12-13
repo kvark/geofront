@@ -786,6 +786,16 @@ fn basin(set: &mut LayerSet, rng: &mut Rng) {
     }
 }
 
+/// Open street rectangle (min xz, max xz) the fight grid occupies, shrunk by
+/// 'margin' on every side. The hero ring keeps all concrete outside the
+/// 0.3-margin rectangle (see the test below), so a camera kept inside the
+/// 0.5-margin one is never in or behind a wall.
+pub fn street_bounds(margin: f32) -> (Vec2, Vec2) {
+    let lo = -CELL * 0.5 + margin;
+    let hi = (GRID as f32 - 0.5) * CELL - margin;
+    (Vec2::splat(lo), Vec2::splat(hi))
+}
+
 /// Pylon runs (start, end, count, height): one across the street end,
 /// framed by the battle camera's sunset; one crossing the basin north of
 /// the block; one west.
@@ -930,8 +940,8 @@ mod tests {
     fn hero_ring_leaves_the_street_clear() {
         // Every hero tower footprint stays outside the 8x8 fight grid.
         let s = build();
-        let lo = -CELL * 0.5 + 0.3;
-        let hi = (GRID as f32 - 0.5) * CELL - 0.3;
+        let (lo, hi) = street_bounds(0.3);
+        let (lo, hi) = (lo.x, hi.x);
         for (l, m) in s.city.layers() {
             if matches!(l, Layer::ConcreteWarm | Layer::ConcreteCool | Layer::ConcreteDark) {
                 for v in &m.verts {
