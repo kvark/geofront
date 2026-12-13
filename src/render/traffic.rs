@@ -35,6 +35,9 @@ const LANES: [(bool, f32, f32); 9] = [
 struct Models {
     body: Vec<ModelHandle>,
     tail: ModelHandle,
+    /// Big soft light streak for the far surface overview, where the real
+    /// lamps are a pixel or two.
+    glow: ModelHandle,
 }
 
 thread_local! {
@@ -114,7 +117,32 @@ fn build(engine: &mut blade_engine::Engine) -> Models {
     }
     let mut tg = geometry("car-tail", flat([3.4, 0.22, 0.14]), &tail);
     mark_unlit(&mut tg);
-    Models { body, tail: engine.create_model("car-tail", vec![tg]) }
+    // Overview glow: a long warm streak ahead (headlights) and a short red
+    // one behind (tail), flat on the road so the elevated camera sees them.
+    let mut ahead = Mesh::default();
+    ahead.quad(
+        [Vec3::new(-0.6, 0.05, 0.3), Vec3::new(0.6, 0.05, 0.3), Vec3::new(1.3, 0.05, 6.0), Vec3::new(-1.3, 0.05, 6.0)],
+        Vec3::Y,
+        Surf::Lamp,
+        0.5,
+    );
+    let mut behind = Mesh::default();
+    behind.quad(
+        [Vec3::new(-0.6, 0.05, -2.6), Vec3::new(0.6, 0.05, -2.6), Vec3::new(0.6, 0.05, -0.3), Vec3::new(-0.6, 0.05, -0.3)],
+        Vec3::Y,
+        Surf::Lamp,
+        0.5,
+    );
+    let mut glow = vec![
+        geometry("car-glow-head", flat([5.0, 3.6, 1.5]), &ahead),
+        geometry("car-glow-tail", flat([4.0, 0.3, 0.15]), &behind),
+    ];
+    glow.iter_mut().for_each(mark_unlit);
+    Models {
+        body,
+        tail: engine.create_model("car-tail", vec![tg]),
+        glow: engine.create_model("car-glow", glow),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -137,18 +165,23 @@ struct Car {
 pub struct Traffic {
     cars: Vec<Car>,
     handles: Vec<(blade_engine::ObjectHandle, blade_engine::ObjectHandle)>,
-    models: std::rc::Rc<Models>,
+    /// Overview streaks, one per car (surface overview only).
+    glows: Vec<blade_engine::ObjectHandle>,
+    /// Keeps the shared car models alive while the traffic exists.
+    _models: std::rc::Rc<Models>,
     lo: Vec2,
     hi: Vec2,
 }
 
 impl Traffic {
-    pub fn spawn(engine: &mut blade_engine::Engine) -> Self {
+    /// 'far' adds the light streaks for the distant surface overview.
+    pub fn spawn(engine: &mut blade_engine::Engine, far: bool) -> Self {
         let models = MODELS.with(|c| c.borrow_mut().get_or_insert_with(|| std::rc::Rc::new(build(engine))).clone());
         let (lo, hi) = crate::procgen::skyline::street_bounds(0.5);
         let mut rng = Rng::new(0xca75);
         let mut cars = Vec::new();
         let mut handles = Vec::new();
+        let mut glows = Vec::new();
         for (i, &(along_x, lane, dir)) in LANES.iter().enumerate() {
             let (a, b) = if along_x { (lo.x, hi.x) } else { (lo.y, hi.y) };
             let car = Car {
@@ -167,14 +200,20 @@ impl Traffic {
             let tail = engine.add_object_with_model("car-tail", models.tail, xf(HIDE, Quat::IDENTITY), blade_engine::DynamicInput::SetPosition);
             cars.push(car);
             handles.push((body, tail));
+            if far {
+                glows.push(engine.add_object_with_model("car-glow", models.glow, xf(HIDE, Quat::IDENTITY), blade_engine::DynamicInput::SetPosition));
+            }
         }
-        Self { cars, handles, models, lo, hi }
+        Self { cars, handles, glows, _models: models, lo, hi }
     }
 
     pub fn clear(&mut self, engine: &mut blade_engine::Engine) {
         for (a, b) in self.handles.drain(..) {
             engine.remove_object(a);
             engine.remove_object(b);
+        }
+        for g in self.glows.drain(..) {
+            engine.remove_object(g);
         }
         self.cars.clear();
     }
@@ -185,8 +224,7 @@ impl Traffic {
 
     /// 'blockers' are unit positions; 'hot' are places where combat is going on.
     pub fn tick(&mut self, engine: &mut blade_engine::Engine, dt: f32, blockers: &[Vec3], hot: &[Vec3]) {
-        let _ = &self.models;
-        for (car, &(hb, ht)) in self.cars.iter_mut().zip(&self.handles) {
+        for (i, (car, &(hb, ht))) in self.cars.iter_mut().zip(&self.handles).enumerate() {
             let here = Self::world(car);
             let fwd = if car.along_x { Vec3::new(car.dir, 0.0, 0.0) } else { Vec3::new(0.0, 0.0, car.dir) };
             let (a, b) = if car.along_x { (self.lo.x, self.hi.x) } else { (self.lo.y, self.hi.y) };
@@ -255,6 +293,10 @@ impl Traffic {
             engine.teleport_object(hb, xf(pos, rot));
             engine.set_color_tint(hb, [BODY_GAIN, BODY_GAIN, BODY_GAIN, TAG]);
             engine.teleport_object(ht, xf(pos, rot));
+            if let Some(&gh) = self.glows.get(i) {
+                engine.teleport_object(gh, xf(pos, rot));
+                engine.set_color_tint(gh, [1.0, 1.0, 1.0, TAG]);
+            }
             let g = 0.55 + 1.5 * car.brake;
             engine.set_color_tint(ht, [g, g, g, TAG]);
         }
