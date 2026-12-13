@@ -144,7 +144,7 @@ impl UL {
                     m([1.0; 3], 0.0, 1.0, [4.0, 3.4, 0.7])
                 }
             }
-            UL::Core => m([1.0; 3], 0.0, 1.0, [5.2, 0.8, 0.22]),
+            UL::Core => m([1.0; 3], 0.0, 1.0, [7.0, 0.5, 0.12]),
             UL::Cable => m([1.0; 3], 0.0, 1.0, [2.3, 0.3, 0.15]),
             UL::Whip => m([1.0; 3], 0.0, 1.0, [2.8, 1.8, 3.8]),
             UL::Ink => m([0.0; 3], 0.0, 1.0, [0.0; 3]),
@@ -795,6 +795,23 @@ mod tests {
             assert!(n.dot(a) > 0.9, "face points outward");
             assert!(n.dot(m.verts[t[0] as usize].normal) > 0.99, "winding matches normal");
         }
+    }
+
+    #[test]
+    fn sphere_faces_outward() {
+        let mut m = Mesh::default();
+        m.sphere(Vec3::new(1.0, 2.0, 3.0), 0.5, 6, 8, Surf::Unit, 0.0);
+        let mut checked = 0;
+        for t in m.indices.chunks(3) {
+            let (a, b, c) = (m.verts[t[0] as usize].pos, m.verts[t[1] as usize].pos, m.verts[t[2] as usize].pos);
+            let n = (b - a).cross(c - a);
+            if n.length_squared() < 1e-9 {
+                continue; // pole sliver
+            }
+            assert!(n.normalize().dot((a + b + c) / 3.0 - Vec3::new(1.0, 2.0, 3.0)) > 0.0, "sphere winding is outward");
+            checked += 1;
+        }
+        assert!(checked > 20);
     }
 
     #[test]
