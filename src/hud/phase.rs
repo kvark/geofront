@@ -203,6 +203,13 @@ impl Phases {
                 let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
                 p.image(t.id(), br, uv, Color32::from_white_alpha((255.0 * a) as u8));
             }
+            // The pilot's Eva bust, ghosted at the slot's right end.
+            if let (Some(art), Some(m)) = (art, mission.mechs.iter().find(|m| m.pilot_id == Some(pl.id))) {
+                let eh = bh * 0.8;
+                let er = Rect::from_min_size(Pos2::new(x0 + slot - 14.0 * s - eh * 260.0 / 230.0, br.max.y - eh), Vec2::new(eh * 260.0 / 230.0, eh));
+                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                p.image(art.eva(m.id).id(), er, uv, Color32::from_white_alpha((150.0 * a) as u8));
+            }
             p.line_segment([br.left_bottom(), Pos2::new(x0 + slot - 10.0 * s, br.max.y)], st(1.5 * s, with_alpha(accent, a)));
             let peak = self.sync_peak.get(&pl.id).copied().unwrap_or(pl.sync);
             condensed(p, Pos2::new(br.max.x + 8.0 * s, br.min.y + 34.0 * s), Align2::LEFT_TOP, &pl.name.to_uppercase(), 18.0 * s, 0.78, 1, with_alpha(Color32::WHITE, a));
