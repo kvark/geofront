@@ -471,7 +471,36 @@ fn painted_shade(base: Rgb, q: Vec2, c0: Vec2, radius: f32) -> Rgb {
     let s1 = if t > 0.15 { mul(grad, 0.78) } else { grad };
     let s2 = if t > 0.6 { mul(s1, 0.8) } else { s1 };
     let spec = (1.0 - ((q - (c0 + light * radius * 0.55)).length() / (radius * 0.25))).clamp(0.0, 1.0);
-    mix(s2, [1.0, 1.0, 1.0], spec * 0.5)
+    // Painted texture: brush strokes (value noise stretched along the
+    // light's diagonal) and ink cross-hatching in the deepest shadow.
+    let along = q.dot(v(0.7, -0.7));
+    let across = q.dot(v(0.7, 0.7));
+    let stroke = value_noise(v(along * 0.035, across * 0.33)) * 0.7 + value_noise(v(along * 0.09, across * 0.9)) * 0.3;
+    let s3 = mul(s2, 0.9 + stroke * 0.2);
+    let hatch = if t > 0.45 {
+        let k = ((t - 0.45) / 0.55).clamp(0.0, 1.0);
+        let l1 = (1.0 - (across.rem_euclid(5.0) - 2.5).abs() / 0.6).clamp(0.0, 1.0);
+        let l2 = if t > 0.75 { (1.0 - (along.rem_euclid(5.0) - 2.5).abs() / 0.6).clamp(0.0, 1.0) } else { 0.0 };
+        l1.max(l2) * k * 0.35
+    } else {
+        0.0
+    };
+    mix(mix(s3, INK, hatch), [1.0, 1.0, 1.0], spec * 0.5)
+}
+
+/// Smooth 2D value noise in 0..1 (hash lattice, smoothstep blend).
+fn value_noise(p: Vec2) -> f32 {
+    let hash = |x: i32, y: i32| {
+        let mut h = (x as u32).wrapping_mul(0x8da6_b343) ^ (y as u32).wrapping_mul(0xd816_3841);
+        h = (h ^ (h >> 13)).wrapping_mul(0x5bd1_e995);
+        ((h ^ (h >> 15)) & 0xffff) as f32 / 65535.0
+    };
+    let (ix, iy) = (p.x.floor() as i32, p.y.floor() as i32);
+    let (fx, fy) = (p.x - p.x.floor(), p.y - p.y.floor());
+    let (ux, uy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+    let a = hash(ix, iy) + (hash(ix + 1, iy) - hash(ix, iy)) * ux;
+    let b = hash(ix, iy + 1) + (hash(ix + 1, iy + 1) - hash(ix, iy + 1)) * ux;
+    a + (b - a) * uy
 }
 
 /// Second beat of the Eva attack: an angled low body shot with the rifle
@@ -594,7 +623,8 @@ fn ink(c: &mut Canvas, a: Vec2, b: Vec2, w: f32, col: Rgb) {
 fn mass_closeup() -> ColorImage {
     let mut c = Canvas::scaled(640, 400, 1.5);
     let body = [0.15, 0.19, 0.16];
-    let bone = [0.95, 0.91, 0.83];
+    // Aged ivory rather than white, so the strokes and hatching read.
+    let bone = [0.84, 0.79, 0.68];
     let bone_d = mul(bone, 0.72);
     let seam = mul(bone, 0.42);
     let rim = [1.0, 0.38, 0.3];
@@ -886,10 +916,14 @@ fn angel_splinter() -> ColorImage {
 pub struct Art {
     pilots: HashMap<u32, TextureHandle>,
     evas: [TextureHandle; 2],
-    /// The big full-frame illustrations, baked one per frame after the
-    /// first battle frame (so no single frame hitches), by name.
+    /// The big full-frame illustrations, by name. Native: baked on a
+    /// background thread and uploaded as they arrive. Web (no threads):
+    /// baked one per frame from the first battle frame.
     big: HashMap<String, TextureHandle>,
     pending: Vec<(String, fn(u32) -> ColorImage, u32)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    baked: Option<std::sync::mpsc::Receiver<(String, ColorImage)>>,
+    left: usize,
     mass: TextureHandle,
     splinter: TextureHandle,
 }
@@ -898,11 +932,7 @@ impl Art {
     pub fn bake(ctx: &egui::Context, pilot_ids: impl Iterator<Item = u32>) -> Self {
         let opt = TextureOptions::LINEAR;
         let pilots = pilot_ids.map(|id| (id, ctx.load_texture(format!("cutin-pilot-{id}"), pilot(id), opt))).collect();
-        Self {
-            pilots,
-            evas: [ctx.load_texture("cutin-eva-0", eva(0), opt), ctx.load_texture("cutin-eva-1", eva(1), opt)],
-            big: HashMap::new(),
-            pending: vec![
+        let mut pending: Vec<(String, fn(u32) -> ColorImage, u32)> = vec![
                 ("close-0".into(), eva_closeup, 0),
                 ("close-1".into(), eva_closeup, 1),
                 ("attack-0".into(), eva_attack, 0),
@@ -911,7 +941,29 @@ impl Art {
                 ("splinter-close-0".into(), splinter_closeup, 0),
                 ("splinter-close-1".into(), splinter_closeup, 1),
                 ("splinter-close-2".into(), splinter_closeup, 2),
-            ],
+        ];
+        let left = pending.len();
+        #[cfg(not(target_arch = "wasm32"))]
+        let baked = {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let jobs = std::mem::take(&mut pending);
+            let spawned = std::thread::Builder::new().name("art-bake".into()).spawn(move || {
+                for (name, f, arg) in jobs.into_iter().rev() {
+                    if tx.send((name, f(arg))).is_err() {
+                        break;
+                    }
+                }
+            });
+            spawned.ok().map(|_| rx)
+        };
+        Self {
+            pilots,
+            evas: [ctx.load_texture("cutin-eva-0", eva(0), opt), ctx.load_texture("cutin-eva-1", eva(1), opt)],
+            big: HashMap::new(),
+            pending,
+            #[cfg(not(target_arch = "wasm32"))]
+            baked,
+            left,
             mass: ctx.load_texture("cutin-mass", angel_mass(), opt),
             splinter: ctx.load_texture("cutin-splinter", angel_splinter(), opt),
         }
@@ -921,11 +973,21 @@ impl Art {
         self.pilots.get(&id)
     }
 
-    /// Bake one pending full-frame illustration (call once per frame).
+    /// Upload illustrations the bake thread finished (native), or bake one
+    /// pending illustration (web). Call once per frame.
     pub fn step(&mut self, ctx: &egui::Context) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(rx) = &self.baked {
+            while let Ok((name, img)) = rx.try_recv() {
+                let tex = ctx.load_texture(format!("cutin-{name}"), img, TextureOptions::LINEAR);
+                self.big.insert(name, tex);
+                self.left = self.left.saturating_sub(1);
+            }
+        }
         if let Some((name, f, arg)) = self.pending.pop() {
             let tex = ctx.load_texture(format!("cutin-{name}"), f(arg), TextureOptions::LINEAR);
             self.big.insert(name, tex);
+            self.left = self.left.saturating_sub(1);
         }
     }
 
@@ -950,7 +1012,7 @@ impl Art {
 
     /// Every full-frame illustration is baked.
     pub fn ready(&self) -> bool {
-        self.pending.is_empty()
+        self.left == 0
     }
 
     pub fn eva(&self, mech_id: u32) -> &TextureHandle {
@@ -971,6 +1033,19 @@ mod tests {
 
     /// Every illustration bakes, has an opaque subject and a clear border.
     /// GEOFRONT_ART_DUMP=<dir> also writes them as PAM files for review.
+    #[test]
+    #[ignore]
+    fn illustration_bake_times() {
+        let jobs: [(&str, fn(u32) -> ColorImage, u32); 8] = [("close0", eva_closeup, 0), ("close1", eva_closeup, 1), ("attack0", eva_attack, 0), ("attack1", eva_attack, 1), ("mass", |_| mass_closeup(), 0), ("spl0", splinter_closeup, 0), ("spl1", splinter_closeup, 1), ("spl2", splinter_closeup, 2)];
+        let all = std::time::Instant::now();
+        for (name, f, a) in jobs {
+            let t = std::time::Instant::now();
+            let _ = f(a);
+            eprintln!("bake {name}: {:.0} ms", t.elapsed().as_secs_f32() * 1000.0);
+        }
+        eprintln!("bake total: {:.0} ms", all.elapsed().as_secs_f32() * 1000.0);
+    }
+
     #[test]
     fn illustrations_bake() {
         let imgs = [("pilot0", pilot(0)), ("pilot1", pilot(1)), ("eva0", eva(0)), ("eva1", eva(1)), ("close0", eva_closeup(0)), ("close1", eva_closeup(1)), ("attack0", eva_attack(0)), ("attack1", eva_attack(1)), ("mass_close", mass_closeup()), ("splinter_close0", splinter_closeup(0)), ("splinter_close1", splinter_closeup(1)), ("mass", angel_mass()), ("splinter", angel_splinter())];

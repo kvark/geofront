@@ -222,12 +222,19 @@ impl Phases {
             // The pilot's Eva bust, ghosted at the slot's right end.
             if let (Some(art), Some(m)) = (art, mission.mechs.iter().find(|m| m.pilot_id == Some(pl.id))) {
                 // Right of the name / sync column (about 110 pt wide), never under it.
+                // When the slot is narrow, keep a 72 pt minimum and slide it
+                // left behind the column, dimmer so the text stays legible.
                 let ex = br.max.x + 122.0 * s;
-                let room = (x0 + slot - 10.0 * s - ex).max(0.0);
-                let eh = (bh * 0.8).min(room * 230.0 / 260.0);
-                let er = Rect::from_min_size(Pos2::new(ex, br.max.y - eh), Vec2::new(eh * 260.0 / 230.0, eh));
+                let right = x0 + slot - 10.0 * s;
+                let room = (right - ex).max(0.0);
+                let eh = (bh * 0.8).min(room * 230.0 / 260.0).max(72.0 * s);
+                let ew = eh * 260.0 / 230.0;
+                let squeezed = ex + ew > right;
+                let ex = if squeezed { (right - ew).max(br.max.x) } else { ex };
+                let er = Rect::from_min_size(Pos2::new(ex, br.max.y - eh), Vec2::new(ew, eh));
                 let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-                p.image(art.eva(m.id).id(), er, uv, Color32::from_white_alpha((150.0 * a) as u8));
+                let alpha = if squeezed { 90.0 } else { 150.0 };
+                p.image(art.eva(m.id).id(), er, uv, Color32::from_white_alpha((alpha * a) as u8));
             }
             p.line_segment([br.left_bottom(), Pos2::new(x0 + slot - 10.0 * s, br.max.y)], st(1.5 * s, with_alpha(accent, a)));
             let peak = self.sync_peak.get(&pl.id).copied().unwrap_or(pl.sync);
