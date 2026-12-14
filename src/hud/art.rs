@@ -932,7 +932,7 @@ impl Art {
     pub fn bake(ctx: &egui::Context, pilot_ids: impl Iterator<Item = u32>) -> Self {
         let opt = TextureOptions::LINEAR;
         let pilots = pilot_ids.map(|id| (id, ctx.load_texture(format!("cutin-pilot-{id}"), pilot(id), opt))).collect();
-        let mut pending: Vec<(String, fn(u32) -> ColorImage, u32)> = vec![
+        let pending: Vec<(String, fn(u32) -> ColorImage, u32)> = vec![
                 ("close-0".into(), eva_closeup, 0),
                 ("close-1".into(), eva_closeup, 1),
                 ("attack-0".into(), eva_attack, 0),
@@ -944,9 +944,9 @@ impl Art {
         ];
         let left = pending.len();
         #[cfg(not(target_arch = "wasm32"))]
-        let baked = {
+        let (pending, baked) = {
             let (tx, rx) = std::sync::mpsc::channel();
-            let jobs = std::mem::take(&mut pending);
+            let jobs = pending;
             let spawned = std::thread::Builder::new().name("art-bake".into()).spawn(move || {
                 for (name, f, arg) in jobs.into_iter().rev() {
                     if tx.send((name, f(arg))).is_err() {
@@ -954,8 +954,11 @@ impl Art {
                     }
                 }
             });
-            spawned.ok().map(|_| rx)
+            (Vec::new(), spawned.ok().map(|_| rx))
         };
+        // No thread: the full-frame beats fall back to the band cut-in.
+        #[cfg(not(target_arch = "wasm32"))]
+        let left = if baked.is_some() { left } else { 0 };
         Self {
             pilots,
             evas: [ctx.load_texture("cutin-eva-0", eva(0), opt), ctx.load_texture("cutin-eva-1", eva(1), opt)],
