@@ -30,11 +30,13 @@ pub struct Phases {
     dealt: u32,
     sync_peak: HashMap<u32, f32>,
     evas_at_start: usize,
+    /// A cut-in is on screen: the wipe waits (held and hidden).
+    busy: bool,
 }
 
 impl Phases {
     pub fn new() -> Self {
-        Self { last: None, wipe: None, end: None, dealt: 0, sync_peak: HashMap::new(), evas_at_start: 0 }
+        Self { last: None, wipe: None, end: None, dealt: 0, sync_peak: HashMap::new(), evas_at_start: 0, busy: false }
     }
 
     /// Damage from a strike; counted when a player unit dealt it.
@@ -46,6 +48,7 @@ impl Phases {
 
     /// 'busy': a cut-in is on screen, so a pending wipe waits for it.
     pub fn observe(&mut self, mission: &Mission, dt: f32, busy: bool) {
+        self.busy = busy;
         if self.evas_at_start == 0 {
             self.evas_at_start = mission.mechs.iter().filter(|m| m.team == Team::Player).count();
         }
@@ -76,7 +79,7 @@ impl Phases {
 
     /// The phase wipe and turn flourish.
     pub fn show_wipe(&self, p: &Painter, view: Rect, s: f32) {
-        let Some((player, turn, age)) = self.wipe else {
+        let Some((player, turn, age)) = self.wipe.filter(|_| !self.busy) else {
             return;
         };
         let ease = |x: f32| 1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(3);
