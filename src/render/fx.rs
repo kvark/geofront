@@ -472,6 +472,11 @@ impl Fx {
         }
     }
 
+    /// Seconds the standing death cross has been up (0 when there is none).
+    pub fn cross_age(&self) -> f32 {
+        self.blasts.first().map_or(0.0, |b| b.age)
+    }
+
     /// Base of the Angel death cross while one is on screen.
     pub fn cross_pos(&self) -> Option<Vec3> {
         self.blasts.first().map(|b| b.pos)

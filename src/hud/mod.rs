@@ -264,6 +264,8 @@ impl Magi {
             // not callout tags.
             if !self.cross_up {
                 self.tags(painter, mission, screen, player, enemy, s);
+            } else {
+                self.eva_markers(painter, mission, screen, view_rect, s);
             }
             // The panel has nothing to say during a kill (it would sit on
             // RESOLUTION PENDING): hide it until the cross is gone.
@@ -330,6 +332,35 @@ impl Magi {
             screen.min.x + (x + 1.0) * 0.5 * screen.width(),
             screen.min.y + (1.0 - y) * 0.5 * screen.height(),
         ))
+    }
+
+    /// During a kill's establishing shot the Evas are small: a chevron and the
+    /// name over each, nothing else (the full tags would sit on the cross).
+    fn eva_markers(&self, p: &Painter, mission: &Mission, screen: Rect, view: Rect, s: f32) {
+        let mut placed: Vec<Rect> = Vec::new();
+        for m in mission.mechs.iter().filter(|m| !m.destroyed && m.team == Team::Player) {
+            let Some(at) = self.project(screen, cell_to_world(m.position) + Vec3::Y * 5.4) else {
+                continue;
+            };
+            if !view.shrink(12.0 * s).contains(at) {
+                continue;
+            }
+            let (title, _) = tag_text(mission, m);
+            let w = 6.0 * s;
+            let galley = p.layout_no_wrap(title, FontId::proportional(11.0 * s), AMBER);
+            let size = galley.size() + Vec2::new(8.0, 3.0) * s;
+            // Name plates that would overlap climb until they are clear.
+            let mut tr = Rect::from_center_size(at + Vec2::new(0.0, -w * 1.5 - 9.0 * s), size);
+            while placed.iter().any(|r| r.intersects(tr)) && tr.min.y > view.min.y {
+                tr = tr.translate(Vec2::new(0.0, -(size.y + 2.0 * s)));
+            }
+            placed.push(tr);
+            let tri = vec![at + Vec2::new(-w, -w * 1.5), at + Vec2::new(w, -w * 1.5), at];
+            p.add(egui::Shape::convex_polygon(tri, with_alpha(AMBER, 0.9), st(1.2, INK)));
+            p.line_segment([tr.center_bottom(), at + Vec2::new(0.0, -w * 1.5)], st(1.0, with_alpha(AMBER, 0.8)));
+            p.rect_filled(tr, 2.0 * s, with_alpha(INK, 0.7));
+            p.galley(tr.center() - galley.size() * 0.5, galley, AMBER);
+        }
     }
 
     fn tags(&self, p: &Painter, mission: &Mission, screen: Rect, player: u32, enemy: u32, s: f32) {

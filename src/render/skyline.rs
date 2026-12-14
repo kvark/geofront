@@ -142,6 +142,12 @@ impl HeightMap {
         MODELS.with(|cell| {
             let cache = cell.borrow();
             let (sky, _) = cache.as_ref()?;
+            Some(Self::from_sky(sky))
+        })
+    }
+
+    fn from_sky(sky: &pg::Skyline) -> Self {
+        {
             let n = (HM_HALF * 2.0) as usize;
             let mut h = vec![0.0f32; n * n];
             for (_, mesh) in sky.city.layers() {
@@ -152,9 +158,10 @@ impl HeightMap {
                     let p = [mesh.verts[t[0] as usize].pos, mesh.verts[t[1] as usize].pos, mesh.verts[t[2] as usize].pos];
                     let lo = p[0].min(p[1]).min(p[2]);
                     let hi = p[0].max(p[1]).max(p[2]);
-                    // Skip flat sheets and long thin things (ground, wires):
-                    // walls under every roof already carry the height.
-                    if hi.y - lo.y < 0.5 || hi.x - lo.x > 40.0 || hi.z - lo.z > 40.0 {
+                    // Skip the ground, sheets too big to be a tower part, and
+                    // wires. Roofs and rooftop clutter count (a flat sheet
+                    // above the street is a roof), so towers are solid.
+                    if hi.y < 0.5 || hi.x - lo.x > 40.0 || hi.z - lo.z > 40.0 {
                         continue;
                     }
                     let x0 = ((lo.x + HM_HALF).floor().max(0.0)) as usize;
@@ -201,8 +208,8 @@ impl HeightMap {
                     er[i] = h[i].min(h[i - 1]).min(h[i + 1]).min(h[i - n]).min(h[i + n]);
                 }
             }
-            Some(Self { half: HM_HALF, n, h, er })
-        })
+            Self { half: HM_HALF, n, h, er }
+        }
     }
 
     /// Lowest height within a metre: drops slivers, pylons and the 1 m
@@ -213,6 +220,19 @@ impl HeightMap {
             return 0.0;
         }
         self.er[fz as usize * self.n + fx as usize]
+    }
+
+    /// Strict sight test for the Evas: raw (un-eroded) heights, a half-metre
+    /// step and no exemption near the target, so pylons, rooftop clutter and
+    /// the walls beside a street all count.
+    fn strict_clear(&self, eye: Vec3, target: Vec3) -> bool {
+        let d = target - eye;
+        let len = d.length();
+        let steps = (len / 0.5) as usize;
+        (1..steps).all(|i| {
+            let p = eye + d * (i as f32 / steps as f32);
+            p.y > self.at(p.x, p.z)
+        })
     }
 
     fn at(&self, x: f32, z: f32) -> f32 {
@@ -239,6 +259,15 @@ fn with_heights<R>(f: impl FnOnce(&HeightMap) -> R) -> Option<R> {
 }
 
 impl HeightMap {
+    /// Evas in sight from 'eye': per Eva the fraction of its foot, chest and
+    /// head points that pass the strict test, summed (2.0 = both whole).
+    fn evas_seen(&self, eye: Vec3, units: &[Vec3]) -> f32 {
+        units
+            .iter()
+            .map(|u| EVA_POINTS.iter().filter(|y| self.strict_clear(eye, *u + Vec3::Y * **y)).count() as f32 / EVA_POINTS.len() as f32)
+            .sum()
+    }
+
     fn inside(&self, p: Vec3) -> bool {
         if self.at(p.x, p.z) >= p.y {
             return true;
@@ -263,8 +292,12 @@ impl HeightMap {
 }
 
 /// Eye heights and distances the vantage search tries, and its directions.
-const EYE_HEIGHTS: [f32; 12] = [14.0, 17.0, 20.0, 24.0, 28.0, 32.0, 38.0, 44.0, 50.0, 56.0, 62.0, 70.0];
-const EYE_DISTS: [f32; 12] = [60.0, 75.0, 90.0, 110.0, 130.0, 150.0, 170.0, 190.0, 210.0, 230.0, 250.0, 270.0];
+const EYE_HEIGHTS: [f32; 11] = [8.0, 11.0, 14.0, 17.0, 20.0, 24.0, 28.0, 32.0, 38.0, 44.0, 50.0];
+/// Near vantages only: the lens is fitted to the cross, so 150 m is already
+/// about 0.3 rad.
+const EYE_DISTS: [f32; 8] = [50.0, 60.0, 75.0, 90.0, 105.0, 120.0, 135.0, 150.0];
+/// Narrowest lens the kill shot may use (no telephoto squash).
+pub const MIN_FOV: f32 = 0.3;
 const EYE_DIRS: usize = 48;
 const TOP_K: usize = 24;
 const PER_TIER: usize = EYE_HEIGHTS.len() * EYE_DISTS.len() * EYE_DIRS;
@@ -336,7 +369,7 @@ impl Search {
         }
         let len = (eye - mid).length();
         let fov = 2.0 * (CROSS_FRAME_H / len).atan();
-        if !(0.14..=0.7).contains(&fov) || m.inside(eye) {
+        if !(MIN_FOV..=0.7).contains(&fov) || m.inside(eye) {
             return;
         }
         // Centre lines first (cheap), then the fan across the view.
@@ -345,20 +378,20 @@ impl Search {
         }
         self.tried += 1;
         let side = Vec3::new(c.x - eye.x, 0.0, c.z - eye.z).normalize_or_zero().cross(Vec3::Y);
-        let (mut clear, mut base) = (0, 0);
+        let mut clear = 0;
         for lat in [-6.0f32, -3.0, 0.0, 3.0, 6.0] {
             for y in [2.0f32, 12.0, 24.0] {
                 if m.sight_clear(eye, c + side * lat + Vec3::Y * y) {
                     clear += 1;
-                    if y < 3.0 {
-                        base += 1;
-                    }
                 }
             }
         }
         if clear < need {
             return;
         }
+        // The street at the cross's foot, where the Evas stand: strict lines
+        // (no exemption, rooftop clutter and pylons count) along it.
+        let base = [-8.0f32, -4.0, 0.0, 4.0, 8.0].iter().filter(|lat| m.strict_clear(eye, c + side * **lat + Vec3::Y * 1.0)).count();
         // How far above the rooftops the lens looks across the first three
         // quarters of the way, to the cross's top and to either side of it.
         let (mut blocked, mut total) = (0usize, 0usize);
@@ -411,7 +444,7 @@ impl Search {
             }
         }
         let sky = sky as f32 / 60.0;
-        let score = clear as f32 * 4.0 + base as f32 * 10.0 - margin * 150.0 - crowd * 260.0 + sky * 60.0 + d.dot(self.prefer) * 6.0 - (len - 120.0).abs() * 0.04;
+        let score = clear as f32 * 4.0 + base as f32 * 14.0 - margin * 150.0 - crowd * 260.0 + sky * 60.0 + d.dot(self.prefer) * 6.0 - (len - 120.0).abs() * 0.04;
         // Keep the best few, one per neighbourhood.
         if let Some(near) = self.top.iter().position(|(_, e)| (*e - eye).length() < 15.0) {
             if self.top[near].0 >= score {
@@ -432,7 +465,7 @@ thread_local! {
     static ESTABLISH: RefCell<Vec<(Vec3, Candidates)>> = const { RefCell::new(Vec::new()) };
     static SEARCH: RefCell<Option<Search>> = const { RefCell::new(None) };
     /// The vantage chosen for a cross with its Evas where they stood.
-    static PICKS: RefCell<Vec<(Vec3, Vec3, Option<Vec3>)>> = const { RefCell::new(Vec::new()) };
+    static PICKS: RefCell<Vec<(Vec3, Vec3, Option<Vantage>)>> = const { RefCell::new(Vec::new()) };
 }
 
 fn cached(c: Vec3) -> Option<Candidates> {
@@ -481,14 +514,33 @@ pub fn prewarm(c: Vec3, prefer: Vec3) {
     }
 }
 
+/// A chosen vantage and how much of the Evas it shows.
+#[derive(Clone, Copy, Debug)]
+pub struct Vantage {
+    pub eye: Vec3,
+    /// Evas in sight: the fraction of their foot, chest and head points that
+    /// pass the strict sight test, summed over the Evas (2.0 = both whole).
+    pub seen: f32,
+}
+
+/// Where an Eva's feet, chest and head are, above its ground position.
+const EVA_POINTS: [f32; 3] = [0.6, 2.0, 3.8];
+
+/// Evas in sight from 'eye' (see Vantage::seen).
+pub fn evas_seen(eye: Vec3, units: &[Vec3]) -> f32 {
+    with_heights(|m| m.evas_seen(eye, units)).unwrap_or(units.len() as f32)
+}
+
 /// A far vantage for the kill's establishing shot of the cross at 'c': a
-/// lens at a pitch of 15 degrees or less, outside the street, not inside or
-/// beside a tower, with clear sight lines to the cross and its base, little
-/// foreground crowding and, when the city allows, sky behind it. The search
-/// ('prewarm' does it a slice per frame while the Angel lives) keeps the best
-/// few; the pick among them also wants the Evas ('units', the Evas' ground
-/// positions) in sight, for scale and story. Chosen once per cross.
-pub fn establishing_eye(c: Vec3, prefer: Vec3, units: &[Vec3]) -> Option<Vec3> {
+/// lens of at least 0.3 rad at a pitch of 15 degrees or less, outside the
+/// street, not inside or beside a tower, with clear sight lines to the cross
+/// and the street at its foot, little foreground crowding and, when the city
+/// allows, sky behind it. The search ('prewarm' does it a slice per frame while
+/// the Angel lives) keeps the best few; the pick among them weighs the Evas
+/// ('units', their ground positions) heavily, by a strict sight test of their
+/// feet, chest and head. Chosen once per cross; 'seen' tells the caller when
+/// even the best leaves an Eva hidden.
+pub fn establishing_eye(c: Vec3, prefer: Vec3, units: &[Vec3]) -> Option<Vantage> {
     let ukey = units.iter().fold(Vec3::ZERO, |a, u| a + (*u * 2.0).round());
     if let Some(p) = PICKS.with(|p| p.borrow().iter().find(|(k, u, _)| (*k - c).length() < 1.5 && *u == ukey).map(|(_, _, e)| *e)) {
         return p;
@@ -502,31 +554,24 @@ pub fn establishing_eye(c: Vec3, prefer: Vec3, units: &[Vec3]) -> Option<Vec3> {
     let pick = with_heights(|m| {
         list.iter()
             .map(|&(score, eye)| {
-                let seen: f32 = units
-                    .iter()
-                    .map(|u| {
-                        let low = m.sight_clear(eye, *u + Vec3::Y * 2.5);
-                        let high = m.sight_clear(eye, *u + Vec3::Y * 6.0);
-                        (low as u8 + high as u8) as f32 * 0.5
-                    })
-                    .sum();
-                (score + seen * 70.0, eye, seen)
+                let seen = m.evas_seen(eye, units);
+                (score + seen * 120.0, Vantage { eye, seen })
             })
-            .inspect(|(s, e, seen)| log::debug!("  candidate {e:?} score {s:.0} evas seen {seen}"))
+            .inspect(|(s, v)| log::debug!("  candidate {:?} score {s:.0} evas seen {:.2}", v.eye, v.seen))
             .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, v)| v)
     })
     .flatten();
-    let eye = pick.map(|(_, e, _)| e);
-    let pitch = eye.map(|e| ((e.y - c.y - CROSS_MID) / Vec2::new(e.x - c.x, e.z - c.z).length()).atan().to_degrees());
-    info!("establishing_eye: cross {c:?} with Evas {units:?} -> {eye:?}, pitch {pitch:?} deg");
+    let pitch = pick.map(|v| ((v.eye.y - c.y - CROSS_MID) / Vec2::new(v.eye.x - c.x, v.eye.z - c.z).length()).atan().to_degrees());
+    info!("establishing_eye: cross {c:?} with {} Evas -> {pick:?}, pitch {pitch:?} deg", units.len());
     PICKS.with(|p| {
         let mut p = p.borrow_mut();
         if p.len() >= 16 {
             p.remove(0);
         }
-        p.push((c, ukey, eye));
+        p.push((c, ukey, pick));
     });
-    eye
+    pick
 }
 
 impl Skyline {
@@ -631,6 +676,94 @@ mod tests {
     #[test]
     fn grid_scale_matches_render_cell() {
         assert_eq!(pg::CELL, super::super::CELL);
+    }
+
+    /// Every non-hull triangle of the city plus the pop-up towers at full
+    /// height, as world triangles (the ground truth the height map stands in for).
+    fn world_triangles(sky: &pg::Skyline) -> Vec<[Vec3; 3]> {
+        let mut out = Vec::new();
+        let mut add = |mesh: &Mesh, off: Vec3| {
+            for t in mesh.indices.chunks_exact(3) {
+                let p = [mesh.verts[t[0] as usize].pos + off, mesh.verts[t[1] as usize].pos + off, mesh.verts[t[2] as usize].pos + off];
+                if p[0].y.max(p[1].y).max(p[2].y) >= 0.3 {
+                    out.push(p);
+                }
+            }
+        };
+        for (_, m) in sky.city.layers().filter(|(_, m)| !m.hull) {
+            add(m, Vec3::ZERO);
+        }
+        for spec in &sky.popups {
+            if let Some(set) = sky.popup_models.get(spec.variant) {
+                for (_, m) in set.layers().filter(|(_, m)| !m.hull) {
+                    add(m, spec.pos);
+                }
+            }
+        }
+        out
+    }
+
+    /// Segment against triangle (Moller-Trumbore), both faces.
+    fn segment_hits(a: Vec3, b: Vec3, t: &[Vec3; 3]) -> bool {
+        let d = b - a;
+        let (e1, e2) = (t[1] - t[0], t[2] - t[0]);
+        let p = d.cross(e2);
+        let det = e1.dot(p);
+        if det.abs() < 1e-7 {
+            return false;
+        }
+        let inv = 1.0 / det;
+        let s = a - t[0];
+        let u = s.dot(p) * inv;
+        if !(0.0..=1.0).contains(&u) {
+            return false;
+        }
+        let q = s.cross(e1);
+        let v = d.dot(q) * inv;
+        if v < 0.0 || u + v > 1.0 {
+            return false;
+        }
+        let w = e2.dot(q) * inv;
+        w > 0.0 && w < 0.985
+    }
+
+    /// The height map's sight tests against a brute-force ray cast through the
+    /// real city triangles: strict_clear must almost never call a blocked
+    /// line clear (GEOFRONT_SIGHT_RAYS=n sets the sample count; the report is
+    /// printed with --nocapture).
+    #[test]
+    fn strict_sight_agrees_with_the_geometry() {
+        let sky = pg::build();
+        let hm = HeightMap::from_sky(&sky);
+        let tris = world_triangles(&sky);
+        let rays: usize = std::env::var("GEOFRONT_SIGHT_RAYS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+        let mut rng = crate::procgen::Rng::new(77);
+        let (mut total, mut clear_both, mut false_clear, mut false_block, mut old_false_clear) = (0, 0, 0, 0, 0);
+        while total < rays {
+            // A point in the street where the Evas stand, at foot, chest or head height.
+            let target = Vec3::new(rng.range(0.0, 24.0), [1.0, 4.0, 7.0][(rng.next_u32() % 3) as usize], rng.range(0.0, 24.0));
+            if hm.at(target.x, target.z) > 0.0 {
+                continue; // inside a tower
+            }
+            let a = rng.range(0.0, std::f32::consts::TAU);
+            let dist = rng.range(40.0, 150.0);
+            let eye = Vec3::new(target.x + a.cos() * dist, rng.range(14.0, 60.0), target.z + a.sin() * dist);
+            if hm.inside(eye) {
+                continue;
+            }
+            total += 1;
+            let truth = !tris.iter().any(|t| segment_hits(eye, target, t));
+            let strict = hm.strict_clear(eye, target);
+            let old = hm.sight_clear(eye, target);
+            clear_both += (truth && strict) as usize;
+            false_clear += (strict && !truth) as usize;
+            false_block += (!strict && truth) as usize;
+            old_false_clear += (old && !truth) as usize;
+        }
+        eprintln!(
+            "sight rays {total}: strict false-clear {false_clear}, false-blocked {false_block}, agree-clear {clear_both}; old eroded test false-clear {old_false_clear}"
+        );
+        assert!(false_clear * 50 <= total, "strict test calls blocked lines clear: {false_clear}/{total}");
     }
 
     #[test]

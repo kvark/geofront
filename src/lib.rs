@@ -842,6 +842,7 @@ impl Game {
                         hud_frac: (360.0 * self.window.scale_factor() as f32 / w).clamp(0.0, 0.5),
                         push_in: self.magi.push_in(),
                         cross: self.arena.cross_pos(),
+                        cross_age: self.arena.cross_age(),
                     }
                 },
                 dt,
