@@ -42,6 +42,8 @@ pub struct Magi {
     emergency_t: f32,
     emergency_on: bool,
     camera: Option<(Vec3, Quat, f32)>,
+    /// An Angel death cross is standing (or fading) in the 3D view.
+    cross_up: bool,
     /// Harness only (screenshots): GEOFRONT_MAGI_BANNER=pattern|emergency
     /// keeps that banner up, =off hides them.
     forced: Option<Banner>,
@@ -75,6 +77,7 @@ impl Magi {
             emergency_t: 0.0,
             emergency_on: false,
             camera: None,
+            cross_up: false,
             forced,
             cutin: cutin::CutIn::new(),
             art: None,
@@ -151,6 +154,11 @@ impl Magi {
     }
 
     /// Remember the camera of the frame so world tags line up next frame.
+    /// Whether a death cross is on screen: the phase wipe waits for it.
+    pub fn set_cross(&mut self, up: bool) {
+        self.cross_up = up;
+    }
+
     pub fn set_camera(&mut self, cam: &blade_engine::FrameCamera) {
         let o = cam.transform.orientation;
         let q = Quat::from_xyzw(o.v.x, o.v.y, o.v.z, o.s);
@@ -177,8 +185,8 @@ impl Magi {
         // while a full-frame beat or a wipe is up.
         let cut = self.cutin.remaining() > 0.0;
         let banner_up = self.pattern_t > 0.0 || self.emergency_t > 0.0;
-        self.readouts.tick(if self.full_frame() || self.phases.wipe_visible() { 0.0 } else { dt });
-        self.phases.observe(mission, dt, cut || banner_up);
+        self.readouts.tick(if cut || banner_up || self.phases.wipe_visible() { 0.0 } else { dt });
+        self.phases.observe(mission, dt, cut || banner_up || self.cross_up);
         let battle = view == ViewMode::Battle;
         let angels = mission.living_mechs(Team::Enemy).filter(|m| m.alien.is_some()).count();
         if battle && (!self.was_battle || angels > self.angels) && angels > 0 {
@@ -250,7 +258,10 @@ impl Magi {
         let unit = mission.mech(player);
         let project = |w: Vec3| self.project(screen, w);
         // Numbers, stamps and the card wait until the full-frame beat ends.
-        if !self.full_frame() && !self.phases.wipe_visible() && !result {
+        // Held through any cut-in (band or full frame) and any banner, so a
+        // number never lands on the title or on PATTERN BLUE.
+        let banner_up = self.pattern_t > 0.0 || self.emergency_t > 0.0;
+        if self.cutin.remaining() <= 0.0 && !banner_up && !self.phases.wipe_visible() && !result {
             self.readouts.show(painter, view_rect, s, &project, unit, self.clock);
         }
         // Banners last, so damage numbers never sit on top of them.

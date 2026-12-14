@@ -846,6 +846,7 @@ impl Game {
         };
 
         self.magi.set_camera(&camera);
+        self.magi.set_cross(self.arena.cross_pos().is_some());
         let o = camera.transform.orientation;
         self.arena.face_crosses(glam::Quat::from_xyzw(o.v.x, o.v.y, o.v.z, o.s) * -glam::Vec3::Z);
         self.engine.render(

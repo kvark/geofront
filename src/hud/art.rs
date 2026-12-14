@@ -471,7 +471,36 @@ fn painted_shade(base: Rgb, q: Vec2, c0: Vec2, radius: f32) -> Rgb {
     let s1 = if t > 0.15 { mul(grad, 0.78) } else { grad };
     let s2 = if t > 0.6 { mul(s1, 0.8) } else { s1 };
     let spec = (1.0 - ((q - (c0 + light * radius * 0.55)).length() / (radius * 0.25))).clamp(0.0, 1.0);
-    mix(s2, [1.0, 1.0, 1.0], spec * 0.5)
+    // Painted texture: brush strokes (value noise stretched along the
+    // light's diagonal) and ink cross-hatching in the deepest shadow.
+    let along = q.dot(v(0.7, -0.7));
+    let across = q.dot(v(0.7, 0.7));
+    let stroke = value_noise(v(along * 0.035, across * 0.33)) * 0.7 + value_noise(v(along * 0.09, across * 0.9)) * 0.3;
+    let s3 = mul(s2, 0.9 + stroke * 0.2);
+    let hatch = if t > 0.45 {
+        let k = ((t - 0.45) / 0.55).clamp(0.0, 1.0);
+        let l1 = (1.0 - (across.rem_euclid(5.0) - 2.5).abs() / 0.6).clamp(0.0, 1.0);
+        let l2 = if t > 0.75 { (1.0 - (along.rem_euclid(5.0) - 2.5).abs() / 0.6).clamp(0.0, 1.0) } else { 0.0 };
+        l1.max(l2) * k * 0.35
+    } else {
+        0.0
+    };
+    mix(mix(s3, INK, hatch), [1.0, 1.0, 1.0], spec * 0.5)
+}
+
+/// Smooth 2D value noise in 0..1 (hash lattice, smoothstep blend).
+fn value_noise(p: Vec2) -> f32 {
+    let hash = |x: i32, y: i32| {
+        let mut h = (x as u32).wrapping_mul(0x8da6_b343) ^ (y as u32).wrapping_mul(0xd816_3841);
+        h = (h ^ (h >> 13)).wrapping_mul(0x5bd1_e995);
+        ((h ^ (h >> 15)) & 0xffff) as f32 / 65535.0
+    };
+    let (ix, iy) = (p.x.floor() as i32, p.y.floor() as i32);
+    let (fx, fy) = (p.x - p.x.floor(), p.y - p.y.floor());
+    let (ux, uy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+    let a = hash(ix, iy) + (hash(ix + 1, iy) - hash(ix, iy)) * ux;
+    let b = hash(ix, iy + 1) + (hash(ix + 1, iy + 1) - hash(ix, iy + 1)) * ux;
+    a + (b - a) * uy
 }
 
 /// Second beat of the Eva attack: an angled low body shot with the rifle
@@ -499,6 +528,14 @@ fn eva_attack(variant: u32) -> ColorImage {
         c.flat(&|p| sd_seg(p, v(335.0 + sx * 40.0, 200.0), v(335.0 + sx * 22.0, 330.0), 4.0, 3.0), accent, 0.0);
     }
     c.flat(&|p| sd_seg(p, v(300.0, 250.0), v(372.0, 246.0), 0.8, 0.8), INK, 0.0);
+    // Plating seams: chest plates, abdomen bands and rivets.
+    let seam = mul(armor, 0.4);
+    for (a, b) in [(v(236.0, 280.0), v(300.0, 250.0)), (v(372.0, 246.0), v(452.0, 262.0)), (v(240.0, 340.0), v(436.0, 330.0)), (v(244.0, 370.0), v(434.0, 362.0)), (v(246.0, 400.0), v(432.0, 394.0)), (v(336.0, 250.0), v(336.0, 420.0)), (v(290.0, 180.0), v(312.0, 248.0)), (v(400.0, 168.0), v(380.0, 246.0))] {
+        ink(&mut c, a, b, 0.7, seam);
+    }
+    for (x, y) in [(252.0f32, 300.0f32), (420.0, 300.0), (258.0, 352.0), (414.0, 346.0), (300.0, 200.0), (390.0, 190.0)] {
+        c.flat(&move |p| sd_circle(p, v(x, y), 2.4), mul(armor, 1.25), 0.8);
+    }
     c.painted(&|p| sd_circle(p, v(336.0, 228.0), 16.0), &|p| painted_shade([0.85, 0.15, 0.12], p, v(336.0, 228.0), 16.0), 3.0, rim, rdir, 4.0);
     // Neck and head (small, high: the low angle).
     c.painted(&|p| sd_seg(p, v(345.0, 170.0), v(350.0, 120.0), 16.0, 12.0), &|p| painted_shade(trim, p, v(348.0, 145.0), 30.0), 5.0, rim, rdir, 6.0);
@@ -525,6 +562,19 @@ fn eva_attack(variant: u32) -> ColorImage {
         let py = move |p: Vec2| { let q = local(p); sd_poly(q, &[v(-48.0, -10.0), v(48.0, -10.0), v(42.0, 110.0), v(-42.0, 110.0)]).min(sd_ellipse(q, v(0.0, -8.0), v(48.0, 26.0))) };
         c.painted(&py, &|p| painted_shade(armor, p, v(x, y + 40.0), 70.0), 6.0, rim, rdir, 14.0);
         c.flat(&move |p| { let q = local(p); sd_poly(q, &[v(-46.0, 22.0), v(46.0, 22.0), v(45.0, 36.0), v(-45.0, 36.0)]) }, if unit00 { trim } else { accent }, 2.0);
+        // Pylon seams, vents and bolts.
+        let wp = move |q: Vec2| { let r = v(q.x * cs - q.y * sn, q.x * sn + q.y * cs); r + v(x, y) };
+        for (a, b) in [(v(-44.0, 60.0), v(44.0, 60.0)), (v(0.0, 36.0), v(0.0, 108.0)), (v(-40.0, -20.0), v(36.0, -28.0))] {
+            ink(&mut c, wp(a), wp(b), 0.7, mul(armor, 0.4));
+        }
+        for k in 0..3 {
+            let yy = 72.0 + k as f32 * 10.0;
+            ink(&mut c, wp(v(-34.0, yy)), wp(v(-8.0, yy)), 1.6, [0.06, 0.05, 0.08]);
+        }
+        for q in [v(26.0, 72.0), v(26.0, 96.0), v(-30.0, 48.0), v(30.0, 48.0)] {
+            let pp = wp(q);
+            c.flat(&move |p| sd_circle(p, pp, 2.6), mul(armor, 1.25), 0.8);
+        }
     }
     // Right (near) arm raised, and the rifle along it off the frame.
     c.painted(&|p| sd_seg(p, v(470.0, 190.0), v(530.0, 128.0), 30.0, 25.0).min(sd_seg(p, v(530.0, 128.0), v(560.0, 70.0), 24.0, 20.0)), &|p| painted_shade(armor, p, v(515.0, 130.0), 70.0), 6.0, rim, rdir, 12.0);
@@ -533,97 +583,238 @@ fn eva_attack(variant: u32) -> ColorImage {
     c.painted(&|p| sd_poly(p, &body), &|p| painted_shade(gun, p, v(530.0, 120.0), 50.0), 5.0, [1.0, 0.8, 0.5], v(0.7, -0.7), 6.0);
     c.flat(&|p| sd_seg(p, v(505.0, 150.0), v(520.0, 190.0), 9.0, 8.0), mul(gun, 0.8), 3.0);
     c.flat(&|p| sd_seg(p, v(480.0, 156.0), v(570.0, 74.0), 1.5, 1.5), accent, 0.0);
+    // Rifle linework: barrel rail, cooling slots, scope, magazine, muzzle brake.
+    let gl = mul(gun, 2.4);
+    let dir = (v(660.0, -20.0) - v(440.0, 190.0)).normalize();
+    let n = dir.perp();
+    let along = |t: f32, o: f32| v(440.0, 190.0) + dir * t + n * o;
+    ink(&mut c, along(150.0, -6.0), along(300.0, -6.0), 0.8, gl);
+    ink(&mut c, along(150.0, 5.0), along(300.0, 5.0), 0.6, mul(gun, 0.4));
+    for k in 0..6 {
+        let t = 170.0 + k as f32 * 16.0;
+        ink(&mut c, along(t, -7.0), along(t, 7.0), 1.4, [0.05, 0.05, 0.06]);
+    }
+    c.painted(&|p| sd_seg(p, along(70.0, -26.0), along(130.0, -26.0), 7.0, 7.0), &|p| painted_shade(gun, p, along(100.0, -26.0), 30.0), 3.0, [1.0, 0.8, 0.5], v(0.7, -0.7), 3.0);
+    c.flat(&|p| sd_circle(p, along(130.0, -26.0), 5.0), [0.5, 0.8, 1.0], 1.5);
+    let m0 = along(60.0, 14.0);
+    let mag = vec![m0, m0 + dir * 26.0, m0 + dir * 30.0 + n * 40.0, m0 + dir * 6.0 + n * 44.0];
+    c.painted(&|p| sd_poly(p, &mag), &|p| painted_shade(gun, p, m0, 30.0), 3.0, [1.0, 0.8, 0.5], v(0.7, -0.7), 3.0);
+    ink(&mut c, m0 + n * 14.0 + dir * 3.0, m0 + n * 14.0 + dir * 27.0, 0.6, gl);
+    ink(&mut c, m0 + n * 28.0 + dir * 4.0, m0 + n * 28.0 + dir * 28.0, 0.6, gl);
+    for k in 0..3 {
+        let t = 304.0 - k as f32 * 7.0;
+        ink(&mut c, along(t, -12.0), along(t, 12.0), 1.2, INK);
+    }
+    for (a, b) in [(v(478.0, 152.0), v(566.0, 70.0)), (v(500.0, 176.0), v(588.0, 94.0))] {
+        ink(&mut c, a, b, 0.6, gl);
+    }
     c.image()
 }
 
-/// Mass (Sachiel style) full-frame close-up: the bird-skull mask huge on
-/// the right, black sockets with burning pin eyes, a bone shoulder plate
-/// and the glossy red core in the lower left, lit red from the core.
+/// Ink line helper for the full-frame illustrations (design px).
+fn ink(c: &mut Canvas, a: Vec2, b: Vec2, w: f32, col: Rgb) {
+    c.flat(&|p| sd_seg(p, a, b, w, w * 0.8), col, 0.0);
+}
+
+/// Mass (Sachiel style) full-frame close-up, 3/4 view facing left: a skull
+/// mask of layered bone plates (crown, ridge, cheeks, beak), a separate jaw
+/// with teeth, recessed sockets with pin eyes, and the core recessed in a
+/// segmented bone ring in the lower left, lit red from the core.
 fn mass_closeup() -> ColorImage {
     let mut c = Canvas::scaled(640, 400, 1.5);
-    let body = [0.16, 0.2, 0.17];
-    let bone = [0.95, 0.92, 0.85];
-    let rim = [1.0, 0.35, 0.3];
+    let body = [0.15, 0.19, 0.16];
+    // Aged ivory rather than white, so the strokes and hatching read.
+    let bone = [0.84, 0.79, 0.68];
+    let bone_d = mul(bone, 0.72);
+    let seam = mul(bone, 0.42);
+    let rim = [1.0, 0.38, 0.3];
     let rdir = v(-0.8, 0.6);
-    // Dark body mass and ribs.
-    let torso = vec![v(80.0, 420.0), v(120.0, 230.0), v(300.0, 180.0), v(520.0, 240.0), v(600.0, 420.0)];
-    c.painted(&|p| sd_poly(p, &torso), &|p| painted_shade(body, p, v(330.0, 320.0), 160.0), 7.0, rim, rdir, 20.0);
+    let pshade = |base: Rgb, c0: Vec2, r: f32| move |p: Vec2| painted_shade(base, p, c0, r);
+    // Dark body mass behind everything, with sinew lines.
+    let torso = vec![v(40.0, 420.0), v(90.0, 230.0), v(300.0, 175.0), v(560.0, 230.0), v(660.0, 420.0)];
+    c.painted(&|p| sd_poly(p, &torso), &pshade(body, v(330.0, 320.0), 170.0), 7.0, rim, rdir, 20.0);
+    for i in 0..6 {
+        let x = 300.0 + i as f32 * 45.0;
+        ink(&mut c, v(x, 260.0), v(x + 30.0, 410.0), 0.8, mul(body, 0.5));
+    }
+    // Layered rib plates on the right, each with a seam and a notch.
     for i in 0..4 {
-        let y = 300.0 + i as f32 * 26.0;
-        c.painted(&|p| sd_seg(p, v(330.0, y), v(470.0, y - 22.0), 7.0, 3.0), &|p| painted_shade(bone, p, v(400.0, y), 40.0), 2.0, rim, rdir, 3.0);
+        let y = 290.0 + i as f32 * 30.0;
+        let plate = vec![v(470.0, y - 26.0), v(640.0, y - 40.0), v(650.0, y - 10.0), v(480.0, y + 6.0)];
+        c.painted(&|p| sd_poly(p, &plate), &pshade(bone_d, v(560.0, y - 20.0), 60.0), 3.0, rim, rdir, 4.0);
+        ink(&mut c, v(490.0, y - 10.0), v(640.0, y - 24.0), 0.6, seam);
+        ink(&mut c, v(540.0, y - 30.0), v(546.0, y - 2.0), 0.6, seam);
     }
-    // Shoulder plate.
-    c.painted(&|p| sd_ellipse(p, v(140.0, 240.0), v(110.0, 52.0)), &|p| painted_shade(bone, p, v(140.0, 240.0), 90.0), 6.0, rim, rdir, 12.0);
-    c.flat(&|p| sd_seg(p, v(70.0, 236.0), v(200.0, 222.0), 0.8, 0.8), mul(bone, 0.55), 0.0);
-    // Mask: huge tilted oval with a beak.
-    let (sn, cs) = (0.18f32).sin_cos();
-    let mq = move |p: Vec2| { let d = p - v(410.0, 160.0); v(d.x * cs + d.y * sn, -d.x * sn + d.y * cs) };
-    let mask = move |p: Vec2| { let q = mq(p); sd_ellipse(q, v(0.0, -10.0), v(112.0, 140.0)).min(sd_poly(q, &[v(-60.0, 90.0), v(60.0, 90.0), v(0.0, 210.0)])) };
-    c.painted(&mask, &|p| painted_shade(bone, mq(p), v(0.0, 0.0), 140.0), 8.0, rim, rdir, 26.0);
-    c.flat(&|p| sd_seg(mq(p), v(0.0, 60.0), v(0.0, 190.0), 1.0, 0.5), mul(bone, 0.5), 0.0);
-    for sx in [-1.0f32, 1.0] {
-        let e = v(sx * 46.0, -20.0);
-        c.flat(&move |p| sd_ellipse(mq(p), e, v(30.0, 40.0)), [0.03, 0.02, 0.03], 0.0);
-        c.glow(&move |p| sd_circle(mq(p), e + v(0.0, 8.0), 5.0), [1.0, 0.9, 0.5], 0.8, 22.0);
-        c.flat(&move |p| sd_circle(mq(p), e + v(0.0, 8.0), 5.0), [1.0, 1.0, 0.8], 0.0);
-        // Cracks.
-        c.flat(&move |p| sd_seg(mq(p), e + v(sx * 26.0, -30.0), e + v(sx * 50.0, -70.0), 0.8, 0.4), mul(bone, 0.45), 0.0);
+    // Shoulder: three overlapping bone plates, back to front, with rivets.
+    for (i, (cx, cy, rx, ry)) in [(110.0f32, 222.0f32, 100.0f32, 40.0f32), (130.0, 244.0, 96.0, 36.0), (150.0, 266.0, 88.0, 32.0)].into_iter().enumerate() {
+        let base = mul(bone, 0.8 + i as f32 * 0.1);
+        c.painted(&move |p| sd_ellipse(p, v(cx, cy), v(rx, ry)), &pshade(base, v(cx, cy), rx), 5.0, rim, rdir, 8.0);
+        ink(&mut c, v(cx - rx * 0.8, cy + 4.0), v(cx + rx * 0.8, cy - 6.0), 0.7, seam);
+        for k in 0..3 {
+            let x = cx - 40.0 + k as f32 * 40.0;
+            c.flat(&move |p| sd_circle(p, v(x, cy + 14.0 - k as f32 * 4.0), 2.6), mul(bone, 1.1), 0.9);
+        }
     }
-    // The core: big glossy red sphere with a hard highlight and bloom.
-    c.glow(&|p| sd_circle(p, v(230.0, 330.0), 70.0), [1.0, 0.2, 0.15], 0.5, 40.0);
-    c.shape(&|p| sd_circle(p, v(230.0, 330.0), 70.0), &|p| {
-        let k = ((p - v(205.0, 300.0)).length() / 95.0).clamp(0.0, 1.0);
-        mix([1.0, 0.5, 0.45], [0.45, 0.0, 0.04], k)
-    }, 6.0);
-    c.flat(&|p| sd_ellipse(p, v(203.0, 296.0), v(22.0, 13.0)), [1.0, 0.94, 0.92], 0.0);
+    // Skull mask. Far cheek (left, foreshortened) first.
+    let far_cheek = vec![v(318.0, 106.0), v(382.0, 116.0), v(392.0, 204.0), v(346.0, 228.0), v(308.0, 172.0)];
+    c.painted(&|p| sd_poly(p, &far_cheek), &pshade(bone_d, v(350.0, 160.0), 60.0), 6.0, rim, rdir, 8.0);
+    ink(&mut c, v(320.0, 150.0), v(380.0, 160.0), 0.6, seam);
+    // Crown plate.
+    let crown = vec![v(330.0, 14.0), v(468.0, -14.0), v(566.0, 36.0), v(590.0, 136.0), v(548.0, 196.0), v(404.0, 186.0), v(322.0, 118.0)];
+    c.painted(&|p| sd_poly(p, &crown), &pshade(bone, v(470.0, 90.0), 150.0), 8.0, rim, rdir, 22.0);
+    // Ridge plate on top of the crown, with its seams.
+    let ridge = vec![v(352.0, 22.0), v(470.0, -2.0), v(548.0, 48.0), v(472.0, 64.0), v(384.0, 74.0)];
+    c.painted(&|p| sd_poly(p, &ridge), &pshade(mul(bone, 1.05), v(460.0, 30.0), 80.0), 4.0, rim, rdir, 8.0);
+    for (a, b) in [(v(380.0, 40.0), v(530.0, 44.0)), (v(470.0, 4.0), v(472.0, 60.0)), (v(420.0, 10.0), v(424.0, 68.0))] {
+        ink(&mut c, a, b, 0.6, seam);
+    }
+    // Crown seams and cracks.
+    for (a, b) in [(v(560.0, 60.0), v(520.0, 110.0)), (v(520.0, 110.0), v(540.0, 160.0)), (v(340.0, 100.0), v(380.0, 90.0)), (v(574.0, 120.0), v(548.0, 140.0))] {
+        ink(&mut c, a, b, 0.7, seam);
+    }
+    // Recessed sockets: bone rim, dark recess, burning pin eye.
+    for (e, r) in [(v(352.0, 138.0), v(20.0, 32.0)), (v(500.0, 132.0), v(38.0, 44.0))] {
+        c.flat(&move |p| sd_ellipse(p, e, r * 1.18), bone_d, 2.5);
+        c.flat(&move |p| sd_ellipse(p, e, r), [0.03, 0.02, 0.03], 0.0);
+        c.flat(&move |p| sd_ellipse(p, e + v(r.x * 0.15, -r.y * 0.1), r * 0.7), [0.09, 0.03, 0.04], 0.0);
+        let pin = e + v(0.0, r.y * 0.25);
+        c.glow(&move |p| sd_circle(p, pin, r.x * 0.16), [1.0, 0.9, 0.5], 0.85, 24.0);
+        c.flat(&move |p| sd_circle(p, pin, r.x * 0.16), [1.0, 1.0, 0.85], 0.0);
+    }
+    // Near cheek plate (right), over the crown.
+    let near_cheek = vec![v(468.0, 176.0), v(584.0, 120.0), v(598.0, 206.0), v(528.0, 266.0), v(462.0, 226.0)];
+    c.painted(&|p| sd_poly(p, &near_cheek), &pshade(bone, v(530.0, 190.0), 80.0), 6.0, rim, rdir, 12.0);
+    ink(&mut c, v(476.0, 210.0), v(588.0, 168.0), 0.6, seam);
+    ink(&mut c, v(540.0, 150.0), v(552.0, 240.0), 0.6, seam);
+    // Beak ridge down the middle (bird skull), with a keel line.
+    let beak = vec![v(388.0, 96.0), v(452.0, 100.0), v(446.0, 236.0), v(414.0, 300.0), v(394.0, 236.0)];
+    c.painted(&|p| sd_poly(p, &beak), &pshade(mul(bone, 1.08), v(420.0, 160.0), 90.0), 6.0, rim, rdir, 12.0);
+    ink(&mut c, v(420.0, 104.0), v(416.0, 286.0), 0.9, seam);
+    for i in 0..3 {
+        let y = 140.0 + i as f32 * 40.0;
+        ink(&mut c, v(396.0, y), v(444.0, y + 4.0), 0.5, seam);
+    }
+    // Jaw: a separate darker plate below, with the mouth gap and teeth.
+    let jaw = vec![v(356.0, 236.0), v(504.0, 246.0), v(476.0, 336.0), v(424.0, 360.0), v(380.0, 306.0)];
+    c.painted(&|p| sd_poly(p, &jaw), &pshade(bone_d, v(430.0, 290.0), 80.0), 6.0, rim, rdir, 10.0);
+    let gap = vec![v(366.0, 254.0), v(494.0, 262.0), v(486.0, 280.0), v(374.0, 274.0)];
+    c.flat(&|p| sd_poly(p, &gap), [0.04, 0.02, 0.03], 0.0);
+    for i in 0..9 {
+        let x = 374.0 + i as f32 * 13.0;
+        let tooth = vec![v(x, 256.0), v(x + 9.0, 257.0), v(x + 5.0, 274.0)];
+        c.flat(&|p| sd_poly(p, &tooth), mul(bone, 1.05), 0.7);
+    }
+    ink(&mut c, v(390.0, 300.0), v(470.0, 306.0), 0.6, seam);
+    ink(&mut c, v(430.0, 284.0), v(426.0, 352.0), 0.6, seam);
+    // The core recessed in a segmented bone ring.
+    let cc = v(196.0, 330.0);
+    c.painted(&move |p| sd_circle(p, cc, 82.0), &pshade(bone_d, cc, 82.0), 6.0, rim, rdir, 10.0);
+    for k in 0..10 {
+        let a = k as f32 / 10.0 * std::f32::consts::TAU;
+        let d = v(a.cos(), a.sin());
+        ink(&mut c, cc + d * 66.0, cc + d * 82.0, 0.8, seam);
+    }
+    c.flat(&move |p| sd_circle(p, cc, 66.0), [0.06, 0.02, 0.02], 2.0);
+    c.glow(&move |p| sd_circle(p, cc, 56.0), [1.0, 0.2, 0.15], 0.6, 36.0);
+    c.shape(&move |p| sd_circle(p, cc, 56.0), &move |p| {
+        let k = ((p - (cc + v(-22.0, -24.0))).length() / 80.0).clamp(0.0, 1.0);
+        mix([1.0, 0.52, 0.46], [0.42, 0.0, 0.04], k)
+    }, 5.0);
+    c.flat(&move |p| sd_ellipse(p, cc + v(-22.0, -26.0), v(18.0, 10.0)), [1.0, 0.94, 0.92], 0.0);
+    for k in 0..3 {
+        let r = 30.0 + k as f32 * 9.0;
+        c.flat(&move |p| (sd_circle(p, cc, r).abs() - 0.5).max(p.x - cc.x).max(p.y - cc.y + 10.0), [1.0, 0.6, 0.55], 0.0);
+    }
     c.image()
 }
 
-/// Splinter (Shamshel style) full-frame close-up, one of three frames:
-/// the magenta hood with rows of eye spots, and glowing whips sweeping
-/// across the frame (their phase advances per frame).
+/// Splinter (Shamshel style) full-frame close-up, one of three frames, 3/4
+/// view: a folded hood of layered lappets with fold lines, rows of eye
+/// spots on its underside, a core in the chest, and segmented whips whose
+/// phase advances per frame.
 fn splinter_closeup(frame: u32) -> ColorImage {
     let mut c = Canvas::scaled(640, 400, 1.2);
     let body = [0.62, 0.16, 0.42];
+    let fold = mul(body, 0.5);
     let rim = [1.0, 0.75, 1.0];
     let rdir = v(0.6, 0.8);
     let ph = frame as f32 * 2.1;
-    let whip = move |p: Vec2, side: f32| {
-        let mut d = f32::MAX;
-        let pts: Vec<Vec2> = (0..20).map(|i| {
-            let t = i as f32 / 19.0;
+    let pshade = |base: Rgb, c0: Vec2, r: f32| move |p: Vec2| painted_shade(base, p, c0, r);
+    let whip_pts = move |side: f32| -> Vec<Vec2> {
+        (0..15).map(|i| {
+            let t = i as f32 / 14.0;
             v(360.0 + side * t * 380.0, 230.0 + t * 200.0 * side.abs() - 80.0 * t + (t * 6.0 + ph * side).sin() * 60.0 * t)
-        }).collect();
+        }).collect()
+    };
+    let draw_whip = |c: &mut Canvas, side: f32| {
+        let pts = whip_pts(side);
+        let all = pts.clone();
+        c.glow(&move |p| {
+            let mut d = f32::MAX;
+            for i in 0..all.len() - 1 {
+                d = d.min(sd_seg(p, all[i], all[i + 1], 6.0, 6.0));
+            }
+            d
+        }, [0.95, 0.45, 1.0], 0.55, 30.0);
+        // Segments: each a plated capsule, with a joint ring and a centre line.
         for i in 0..pts.len() - 1 {
-            let r0 = 12.0 * (1.0 - i as f32 / 20.0) + 2.0;
-            d = d.min(sd_seg(p, pts[i], pts[i + 1], r0, r0 * 0.92));
+            let (a, b) = (pts[i], pts[i + 1]);
+            let r0 = 15.0 * (1.0 - i as f32 / 15.0) + 2.5;
+            let shell = mix([1.0, 0.86, 1.0], [0.85, 0.5, 0.95], i as f32 / 14.0);
+            c.painted(&move |p| sd_seg(p, a, b, r0, r0 * 0.9), &move |p| painted_shade(shell, p, (a + b) * 0.5, r0 * 2.0), 2.2, [1.0, 1.0, 1.0], v(-0.6, -0.8), r0 * 0.5);
+            ink(c, a + (b - a) * 0.1, a + (b - a) * 0.9, 0.5, mul(shell, 0.55));
+            let n = (b - a).normalize_or_zero().perp();
+            ink(c, b + n * r0 * 0.8, b - n * r0 * 0.8, 0.9, [0.35, 0.1, 0.35]);
         }
-        d
     };
     // Back whip behind the body.
-    c.glow(&|p| whip(p, 1.0), [0.9, 0.45, 1.0], 0.6, 26.0);
-    c.flat(&|p| whip(p, 1.0), [1.0, 0.85, 1.0], 0.0);
-    // Trunk and hood.
+    draw_whip(&mut c, 1.0);
+    // Trunk with plate bands, and the chest core in a socket.
     let trunk = vec![v(260.0, 180.0), v(470.0, 170.0), v(440.0, 420.0), v(300.0, 420.0)];
-    c.painted(&|p| sd_poly(p, &trunk) - 4.0, &|p| painted_shade(body, p, v(360.0, 300.0), 140.0), 7.0, rim, rdir, 18.0);
-    let hood = vec![v(160.0, 160.0), v(360.0, -40.0), v(580.0, 150.0), v(520.0, 250.0), v(360.0, 200.0), v(210.0, 250.0)];
-    c.painted(&|p| sd_poly(p, &hood) - 6.0, &|p| painted_shade(mul(body, 1.2), p, v(370.0, 110.0), 180.0), 8.0, rim, rdir, 24.0);
+    c.painted(&|p| sd_poly(p, &trunk) - 4.0, &pshade(body, v(360.0, 300.0), 140.0), 7.0, rim, rdir, 18.0);
     for i in 0..4 {
-        c.flat(&|p| sd_seg(p, v(360.0, 10.0 + i as f32 * 40.0), v(360.0 + (i as f32 - 1.5) * 8.0, 40.0 + i as f32 * 40.0), 0.8, 0.8), mul(body, 0.5), 0.0);
+        let y = 300.0 + i as f32 * 28.0;
+        ink(&mut c, v(296.0 + i as f32 * 2.0, y), v(446.0 - i as f32 * 2.0, y - 8.0), 1.0, fold);
     }
-    // Eye spots along the hood's underside.
+    let cc = v(372.0, 330.0);
+    c.flat(&move |p| sd_circle(p, cc, 34.0), mul(body, 0.35), 3.0);
+    c.glow(&move |p| sd_circle(p, cc, 26.0), [1.0, 0.2, 0.15], 0.6, 26.0);
+    c.shape(&move |p| sd_circle(p, cc, 26.0), &move |p| mix([1.0, 0.5, 0.45], [0.45, 0.0, 0.04], ((p - cc - v(-10.0, -10.0)).length() / 38.0).clamp(0.0, 1.0)), 4.0);
+    c.flat(&move |p| sd_ellipse(p, cc + v(-10.0, -12.0), v(8.0, 5.0)), [1.0, 0.94, 0.92], 0.0);
+    // Hood: far lappet (left, foreshortened), main hood, near lappet (right).
+    let far_lap = vec![v(150.0, 170.0), v(280.0, 60.0), v(300.0, 200.0), v(220.0, 270.0)];
+    c.painted(&|p| sd_poly(p, &far_lap) - 4.0, &pshade(mul(body, 0.85), v(240.0, 170.0), 100.0), 6.0, rim, rdir, 12.0);
+    let hood = vec![v(190.0, 150.0), v(350.0, -40.0), v(540.0, 120.0), v(500.0, 236.0), v(360.0, 196.0), v(232.0, 236.0)];
+    c.painted(&|p| sd_poly(p, &hood) - 6.0, &pshade(mul(body, 1.2), v(370.0, 100.0), 180.0), 8.0, rim, rdir, 24.0);
+    let near_lap = vec![v(430.0, 60.0), v(600.0, 130.0), v(560.0, 270.0), v(470.0, 230.0)];
+    c.painted(&|p| sd_poly(p, &near_lap) - 5.0, &pshade(mul(body, 1.1), v(520.0, 150.0), 110.0), 7.0, rim, rdir, 18.0);
+    // Fold lines: long creases running down from the crown, and
+    // short hatching in the folds' shadow.
+    for (a, b) in [(v(350.0, -20.0), v(300.0, 200.0)), (v(360.0, -10.0), v(400.0, 190.0)), (v(340.0, 10.0), v(250.0, 200.0)), (v(470.0, 80.0), v(520.0, 240.0)), (v(500.0, 100.0), v(570.0, 200.0)), (v(260.0, 90.0), v(250.0, 230.0))] {
+        ink(&mut c, a, b, 1.2, fold);
+    }
+    for i in 0..8 {
+        let x = 300.0 + i as f32 * 12.0;
+        ink(&mut c, v(x, 150.0 + i as f32 * 3.0), v(x + 6.0, 176.0 + i as f32 * 3.0), 0.5, fold);
+    }
+    // Rim seam along the hood's lower edge.
+    for (a, b) in [(v(240.0, 226.0), v(360.0, 186.0)), (v(360.0, 186.0), v(496.0, 224.0))] {
+        ink(&mut c, a, b, 1.0, mul(body, 1.5));
+    }
+    // Eye spots along the underside, larger on the near side.
     for i in 0..5 {
         for sx in [-1.0f32, 1.0] {
-            let e = v(360.0 + sx * (170.0 - i as f32 * 26.0), 210.0 + i as f32 * 30.0 - (if i == 0 { 20.0 } else { 0.0 }));
-            let r = 15.0 - i as f32 * 1.6;
+            let spread = if sx > 0.0 { 1.0 } else { 0.7 };
+            let e = v(360.0 + sx * spread * (150.0 - i as f32 * 24.0), 220.0 + i as f32 * 28.0 - (if i == 0 { 20.0 } else { 0.0 }));
+            let r = (15.0 - i as f32 * 1.6) * if sx > 0.0 { 1.0 } else { 0.8 };
             c.glow(&move |p| sd_circle(p, e, r), [1.0, 0.8, 0.25], 0.5, 14.0);
-            c.flat(&move |p| sd_circle(p, e, r), [1.0, 0.82, 0.25], 2.5);
+            c.flat(&move |p| sd_circle(p, e, r * 1.25), mul(body, 0.4), 1.5);
+            c.flat(&move |p| sd_circle(p, e, r), [1.0, 0.82, 0.25], 1.5);
             c.flat(&move |p| sd_circle(p, e, r * 0.38), [0.2, 0.05, 0.05], 0.0);
         }
     }
     // Front whip sweeping across the near side.
-    c.glow(&|p| whip(p, -1.0), [0.9, 0.45, 1.0], 0.7, 30.0);
-    c.flat(&|p| whip(p, -1.0), [1.0, 0.9, 1.0], 0.0);
+    draw_whip(&mut c, -1.0);
     c.image()
 }
 
@@ -725,10 +916,14 @@ fn angel_splinter() -> ColorImage {
 pub struct Art {
     pilots: HashMap<u32, TextureHandle>,
     evas: [TextureHandle; 2],
-    /// The big full-frame illustrations, baked one per frame after the
-    /// first battle frame (so no single frame hitches), by name.
+    /// The big full-frame illustrations, by name. Native: baked on a
+    /// background thread and uploaded as they arrive. Web (no threads):
+    /// baked one per frame from the first battle frame.
     big: HashMap<String, TextureHandle>,
     pending: Vec<(String, fn(u32) -> ColorImage, u32)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    baked: Option<std::sync::mpsc::Receiver<(String, ColorImage)>>,
+    left: usize,
     mass: TextureHandle,
     splinter: TextureHandle,
 }
@@ -737,11 +932,7 @@ impl Art {
     pub fn bake(ctx: &egui::Context, pilot_ids: impl Iterator<Item = u32>) -> Self {
         let opt = TextureOptions::LINEAR;
         let pilots = pilot_ids.map(|id| (id, ctx.load_texture(format!("cutin-pilot-{id}"), pilot(id), opt))).collect();
-        Self {
-            pilots,
-            evas: [ctx.load_texture("cutin-eva-0", eva(0), opt), ctx.load_texture("cutin-eva-1", eva(1), opt)],
-            big: HashMap::new(),
-            pending: vec![
+        let pending: Vec<(String, fn(u32) -> ColorImage, u32)> = vec![
                 ("close-0".into(), eva_closeup, 0),
                 ("close-1".into(), eva_closeup, 1),
                 ("attack-0".into(), eva_attack, 0),
@@ -750,7 +941,32 @@ impl Art {
                 ("splinter-close-0".into(), splinter_closeup, 0),
                 ("splinter-close-1".into(), splinter_closeup, 1),
                 ("splinter-close-2".into(), splinter_closeup, 2),
-            ],
+        ];
+        let left = pending.len();
+        #[cfg(not(target_arch = "wasm32"))]
+        let (pending, baked) = {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let jobs = pending;
+            let spawned = std::thread::Builder::new().name("art-bake".into()).spawn(move || {
+                for (name, f, arg) in jobs.into_iter().rev() {
+                    if tx.send((name, f(arg))).is_err() {
+                        break;
+                    }
+                }
+            });
+            (Vec::new(), spawned.ok().map(|_| rx))
+        };
+        // No thread: the full-frame beats fall back to the band cut-in.
+        #[cfg(not(target_arch = "wasm32"))]
+        let left = if baked.is_some() { left } else { 0 };
+        Self {
+            pilots,
+            evas: [ctx.load_texture("cutin-eva-0", eva(0), opt), ctx.load_texture("cutin-eva-1", eva(1), opt)],
+            big: HashMap::new(),
+            pending,
+            #[cfg(not(target_arch = "wasm32"))]
+            baked,
+            left,
             mass: ctx.load_texture("cutin-mass", angel_mass(), opt),
             splinter: ctx.load_texture("cutin-splinter", angel_splinter(), opt),
         }
@@ -760,11 +976,21 @@ impl Art {
         self.pilots.get(&id)
     }
 
-    /// Bake one pending full-frame illustration (call once per frame).
+    /// Upload illustrations the bake thread finished (native), or bake one
+    /// pending illustration (web). Call once per frame.
     pub fn step(&mut self, ctx: &egui::Context) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(rx) = &self.baked {
+            while let Ok((name, img)) = rx.try_recv() {
+                let tex = ctx.load_texture(format!("cutin-{name}"), img, TextureOptions::LINEAR);
+                self.big.insert(name, tex);
+                self.left = self.left.saturating_sub(1);
+            }
+        }
         if let Some((name, f, arg)) = self.pending.pop() {
             let tex = ctx.load_texture(format!("cutin-{name}"), f(arg), TextureOptions::LINEAR);
             self.big.insert(name, tex);
+            self.left = self.left.saturating_sub(1);
         }
     }
 
@@ -789,7 +1015,7 @@ impl Art {
 
     /// Every full-frame illustration is baked.
     pub fn ready(&self) -> bool {
-        self.pending.is_empty()
+        self.left == 0
     }
 
     pub fn eva(&self, mech_id: u32) -> &TextureHandle {
@@ -810,6 +1036,19 @@ mod tests {
 
     /// Every illustration bakes, has an opaque subject and a clear border.
     /// GEOFRONT_ART_DUMP=<dir> also writes them as PAM files for review.
+    #[test]
+    #[ignore]
+    fn illustration_bake_times() {
+        let jobs: [(&str, fn(u32) -> ColorImage, u32); 8] = [("close0", eva_closeup, 0), ("close1", eva_closeup, 1), ("attack0", eva_attack, 0), ("attack1", eva_attack, 1), ("mass", |_| mass_closeup(), 0), ("spl0", splinter_closeup, 0), ("spl1", splinter_closeup, 1), ("spl2", splinter_closeup, 2)];
+        let all = std::time::Instant::now();
+        for (name, f, a) in jobs {
+            let t = std::time::Instant::now();
+            let _ = f(a);
+            eprintln!("bake {name}: {:.0} ms", t.elapsed().as_secs_f32() * 1000.0);
+        }
+        eprintln!("bake total: {:.0} ms", all.elapsed().as_secs_f32() * 1000.0);
+    }
+
     #[test]
     fn illustrations_bake() {
         let imgs = [("pilot0", pilot(0)), ("pilot1", pilot(1)), ("eva0", eva(0)), ("eva1", eva(1)), ("close0", eva_closeup(0)), ("close1", eva_closeup(1)), ("attack0", eva_attack(0)), ("attack1", eva_attack(1)), ("mass_close", mass_closeup()), ("splinter_close0", splinter_closeup(0)), ("splinter_close1", splinter_closeup(1)), ("mass", angel_mass()), ("splinter", angel_splinter())];
