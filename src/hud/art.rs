@@ -355,111 +355,109 @@ fn eva(variant: u32) -> ColorImage {
     c.image()
 }
 
-/// Full-frame Eva close-up for the attack beat: the head tilted at a
-/// dramatic angle with the horn running off the top, a shoulder pylon in
-/// the lower left, painted with gradients, cel shadow layers, a cyan-white
-/// rim light, specular streaks, a heavy outer contour and thin inner lines.
+/// Full-frame Eva close-up for the attack beat, in 3/4 view facing right:
+/// layered armour plates (cranium, temple plate, face plate, brow ridge),
+/// a recessed socket with the near eye large and the far eye small, the
+/// single long horn sweeping up and forward (Unit-01), a long jaw with a
+/// slatted mouth guard and pointed chin, a segmented neck and a shoulder
+/// pylon. Painted: gradients, cel layers, rim light, specular, heavy outer
+/// contours and thin panel lines with rivets and vents. Unit-00 variant:
+/// white/blue, no horn, a single round lens.
 fn eva_closeup(variant: u32) -> ColorImage {
-    // Designed at 640x400, baked at 1.5x (960x600) for the full frame.
     let mut c = Canvas::scaled(640, 400, 1.5);
     let unit00 = variant % 2 == 1;
     let (armor, accent, eye) = if unit00 {
         ([0.88, 0.9, 0.95], [0.98, 0.62, 0.15], [1.0, 0.5, 0.15])
     } else {
-        ([0.46, 0.28, 0.68], [0.45, 0.9, 0.3], [1.0, 0.96, 0.5])
+        ([0.47, 0.29, 0.7], [0.45, 0.9, 0.32], [1.0, 0.96, 0.5])
     };
     let trim = if unit00 { [0.2, 0.36, 0.8] } else { [0.3, 0.16, 0.46] };
+    let dark = mul(armor, 0.55);
     let rim = [0.8, 1.0, 1.0];
-    // Design space = the 260x230 bust; scale 3.1, tilted, head right of centre.
-    let k = 3.1f32;
-    let ang = -0.3f32;
-    let (sn, cs) = ang.sin_cos();
-    let o = v(400.0, 235.0);
-    let d0 = v(130.0, 100.0);
+    let rdir = v(0.85, -0.2);
+    // Design space: head ~200 units tall, facing +x; mapped at 1.6x, tilted.
+    let k = 1.6f32;
+    let (sn, cs) = (-0.12f32).sin_cos();
+    let o = v(392.0, 200.0);
+    let d0 = v(150.0, 120.0);
     let to = move |p: Vec2| {
         let q = (p - o) / k;
         v(q.x * cs + q.y * sn, -q.x * sn + q.y * cs) + d0
     };
-    let light = v(-0.7, -0.7); // key light from the upper left
-    let rdir = v(0.8, 0.3); // rim from the right
-    let shade = |base: Rgb, p: Vec2, c0: Vec2| {
-        // Gradient + two cel shadow layers + a soft specular spot.
-        let q = to(p);
-        let t = ((q - c0).dot(-light.normalize()) / 40.0).clamp(-1.0, 1.0);
-        let grad = mix(mul(base, 1.18), mul(base, 0.72), t * 0.5 + 0.5);
-        let s1 = if t > 0.15 { mul(grad, 0.78) } else { grad };
-        let s2 = if t > 0.6 { mul(s1, 0.8) } else { s1 };
-        let spec = (1.0 - ((q - (c0 + light * 22.0)).length() / 9.0)).clamp(0.0, 1.0);
-        mix(s2, [1.0, 1.0, 1.0], spec * 0.55)
-    };
-    // Backdrop is left clear: the cut-in draws speed lines behind.
-    // Shoulder pylon (lower left, big).
-    let px = 130.0 - 84.0;
-    let pyl = move |q: Vec2| sd_poly(q, &[v(px - 38.0, 150.0), v(px + 38.0, 150.0), v(px + 34.0, 260.0), v(px - 34.0, 260.0)]).min(sd_ellipse(q, v(px, 152.0), v(38.0, 22.0)));
-    c.painted(&|p| pyl(to(p)) * k, &|p| shade(armor, p, v(px, 180.0)), 6.0, rim, rdir, 10.0);
-    let band = vec![v(px - 36.0, 176.0), v(px + 36.0, 176.0), v(px + 35.0, 190.0), v(px - 35.0, 190.0)];
-    c.flat(&|p| sd_poly(to(p), &band) * k, if unit00 { trim } else { accent }, 2.0);
-    // Neck.
-    c.painted(&|p| sd_seg(to(p), v(130.0, 150.0), v(130.0, 260.0), 15.0, 24.0) * k, &|p| shade(trim, p, v(130.0, 190.0)), 6.0, rim, rdir, 8.0);
+    let poly = |pts: Vec<Vec2>| move |p: Vec2| sd_poly(to(p), &pts) * k;
+    let seg = |a: Vec2, b: Vec2, r: f32| move |p: Vec2| sd_seg(to(p), a, b, r, r) * k;
+    let shade = move |base: Rgb, c0: Vec2, r: f32| move |p: Vec2| painted_shade(base, to(p), c0, r);
+
+    // Shoulder pylon (lower left) and the segmented neck.
+    let pyl = poly(vec![v(-40.0, 196.0), v(70.0, 180.0), v(96.0, 330.0), v(-30.0, 340.0)]);
+    c.painted(&pyl, &shade(armor, v(30.0, 240.0), 90.0), 6.0, rim, rdir, 12.0);
+    c.flat(&poly(vec![v(-36.0, 226.0), v(78.0, 212.0), v(81.0, 228.0), v(-34.0, 242.0)]), if unit00 { trim } else { accent }, 2.0);
+    for (a, b) in [(v(10.0, 270.0), v(80.0, 262.0)), (v(14.0, 300.0), v(86.0, 292.0))] {
+        c.flat(&seg(a, b, 0.5), INK, 0.0);
+    }
+    c.painted(&|p| sd_seg(to(p), v(140.0, 190.0), v(118.0, 320.0), 34.0, 42.0) * k, &shade(trim, v(130.0, 250.0), 50.0), 6.0, rim, rdir, 10.0);
     for i in 0..4 {
-        let y = 172.0 + i as f32 * 16.0;
-        c.flat(&|p| sd_seg(to(p), v(116.0, y), v(144.0, y), 0.6, 0.6) * k, mul(trim, 0.35), 0.0);
+        let y = 222.0 + i as f32 * 22.0;
+        c.flat(&seg(v(100.0 - i as f32 * 3.0, y), v(166.0 - i as f32 * 4.0, y - 6.0), 1.0), mul(trim, 0.35), 0.0);
     }
-    // Fins.
-    for sx in [-1.0f32, 1.0] {
-        let fin = vec![v(130.0 + sx * 20.0, 60.0), v(130.0 + sx * 50.0, 34.0), v(130.0 + sx * 26.0, 94.0)];
-        c.painted(&|p| sd_poly(to(p), &fin) * k, &|p| shade(mul(armor, 0.85), p, v(130.0 + sx * 30.0, 60.0)), 4.5, rim, rdir, 6.0);
+    // Cranium (back of the helmet).
+    let cran = vec![v(70.0, 62.0), v(110.0, 30.0), v(160.0, 26.0), v(192.0, 48.0), v(200.0, 94.0), v(188.0, 130.0), v(150.0, 152.0), v(100.0, 152.0), v(70.0, 120.0)];
+    c.painted(&poly(cran), &shade(armor, v(130.0, 80.0), 80.0), 7.0, rim, rdir, 14.0);
+    // Cranium seams and rivets.
+    c.flat(&seg(v(96.0, 44.0), v(84.0, 118.0), 0.6), INK, 0.0);
+    c.flat(&seg(v(120.0, 30.0), v(112.0, 90.0), 0.5), INK, 0.0);
+    for (x, y) in [(92.0f32, 60.0f32), (88.0, 100.0), (116.0, 46.0)] {
+        c.flat(&move |p| sd_circle(to(p), v(x, y), 2.2) * k, mul(armor, 1.35), 0.8);
     }
-    // Head.
-    let head = vec![v(119.0, 44.0), v(141.0, 44.0), v(152.0, 78.0), v(150.0, 112.0), v(141.0, 148.0), v(135.0, 172.0), v(125.0, 172.0), v(119.0, 148.0), v(110.0, 112.0), v(108.0, 78.0)];
-    c.painted(&|p| (sd_poly(to(p), &head) - 2.0) * k, &|p| shade(armor, p, v(130.0, 100.0)), 7.0, rim, rdir, 28.0);
-    // Cel shadow layer under the cheekbone and a specular streak down the
-    // lit edge of the face.
-    let cheek = vec![v(110.0, 112.0), v(150.0, 112.0), v(141.0, 148.0), v(135.0, 172.0), v(125.0, 172.0), v(119.0, 148.0)];
-    c.glow(&|p| (sd_poly(to(p), &cheek) + 3.0) * k, mul(armor, 0.45), 0.45, 3.0);
-    c.glow(&|p| sd_seg(to(p), v(113.0, 76.0), v(121.0, 146.0), 1.2, 0.4) * k, [1.0, 1.0, 1.0], 0.5, 8.0);
-    c.glow(&|p| sd_seg(to(p), v(121.0, 48.0), v(110.0, 76.0), 1.0, 0.6) * k, [1.0, 1.0, 1.0], 0.45, 6.0);
-    // Hard rim band inside the lit right edge of the face, plus its glow.
-    let hd = { let head = head.clone(); move |q: Vec2| sd_poly(q, &head) - 2.0 };
-    let band = { let hd = hd.clone(); move |q: Vec2| hd(q).max(-(hd(q) + 3.2)).max(127.0 - q.x + (q.y - 100.0) * 0.12) };
-    { let b2 = band.clone(); c.glow(&move |p| b2(to(p)) * k, rim, 0.4, 16.0); }
-    c.flat(&|p| band(to(p)) * k, rim, 0.0);
-    // Panel detail: forehead V, cheek plates, jaw vents, bolts.
-    for sx in [-1.0f32, 1.0] {
-        c.flat(&|p| sd_seg(to(p), v(130.0, 70.0), v(130.0 + sx * 13.0, 50.0), 0.45, 0.45) * k, mul(armor, 0.4), 0.0);
-        let plate = [v(130.0 + sx * 19.0, 104.0), v(130.0 + sx * 21.0, 122.0), v(130.0 + sx * 12.0, 134.0)];
-        for i in 0..2 {
-            c.flat(&|p| sd_seg(to(p), plate[i], plate[i + 1], 0.4, 0.4) * k, INK, 0.0);
+    // Back fin.
+    c.painted(&poly(vec![v(76.0, 66.0), v(20.0, 22.0), v(70.0, 96.0)]), &shade(dark, v(60.0, 60.0), 40.0), 5.0, rim, rdir, 6.0);
+    // Temple / ear plate on the near side, with vents.
+    let temple = vec![v(78.0, 90.0), v(122.0, 82.0), v(136.0, 120.0), v(124.0, 162.0), v(88.0, 160.0), v(72.0, 128.0)];
+    c.painted(&poly(temple), &shade(dark, v(104.0, 120.0), 50.0), 5.0, rim, rdir, 8.0);
+    for i in 0..3 {
+        let y = 112.0 + i as f32 * 12.0;
+        c.flat(&seg(v(90.0, y), v(118.0, y - 3.0), 1.6), [0.06, 0.04, 0.08], 0.0);
+    }
+    c.flat(&move |p| sd_circle(to(p), v(104.0, 98.0), 6.0) * k, mul(trim, 1.2), 1.5);
+    // Jaw hinge plate.
+    c.painted(&poly(vec![v(120.0, 150.0), v(154.0, 140.0), v(162.0, 198.0), v(130.0, 204.0)]), &shade(mul(armor, 0.8), v(140.0, 170.0), 30.0), 5.0, rim, rdir, 6.0);
+    // Face plate (front).
+    let face = vec![v(148.0, 58.0), v(198.0, 60.0), v(216.0, 100.0), v(210.0, 140.0), v(188.0, 168.0), v(160.0, 170.0), v(144.0, 128.0)];
+    c.painted(&poly(face), &shade(mul(armor, 1.08), v(180.0, 100.0), 60.0), 6.0, rim, rdir, 16.0);
+    c.flat(&seg(v(150.0, 128.0), v(206.0, 136.0), 0.5), INK, 0.0);
+    c.flat(&seg(v(172.0, 60.0), v(166.0, 84.0), 0.45), INK, 0.0);
+    // Long jaw with the slatted mouth guard and a pointed chin.
+    let jaw = vec![v(150.0, 134.0), v(208.0, 140.0), v(218.0, 178.0), v(200.0, 216.0), v(194.0, 236.0), v(176.0, 222.0), v(152.0, 190.0)];
+    c.painted(&poly(jaw.clone()), &shade(mul(armor, 0.95), v(184.0, 180.0), 50.0), 6.0, rim, rdir, 12.0);
+    let guard = vec![v(166.0, 162.0), v(210.0, 166.0), v(206.0, 196.0), v(172.0, 196.0)];
+    c.painted(&poly(guard), &shade(accent, v(188.0, 178.0), 30.0), 3.0, [1.0, 1.0, 0.9], rdir, 4.0);
+    for i in 0..6 {
+        let x = 174.0 + i as f32 * 6.0;
+        c.flat(&seg(v(x, 166.0), v(x + 0.5, 194.0), 0.7), mul(accent, 0.3), 0.0);
+    }
+    c.flat(&seg(v(168.0, 180.0), v(208.0, 182.0), 0.5), mul(accent, 0.35), 0.0);
+    // Brow ridge overhanging the socket.
+    c.painted(&poly(vec![v(140.0, 68.0), v(214.0, 72.0), v(220.0, 86.0), v(144.0, 84.0)]), &shade(mul(armor, 0.9), v(180.0, 76.0), 30.0), 4.5, rim, rdir, 5.0);
+    // Recessed socket and eyes (near large, far small at the edge).
+    let sock = vec![v(152.0, 88.0), v(214.0, 92.0), v(210.0, 112.0), v(158.0, 112.0)];
+    c.flat(&poly(sock.clone()), mul(armor, 0.25), 0.0);
+    c.flat(&|p| sd_poly(to(p), &sock) * k + 2.5, [0.03, 0.02, 0.05], 0.0);
+    if unit00 {
+        let e = v(184.0, 100.0);
+        c.glow(&move |p| sd_circle(to(p), e, 9.0) * k, eye, 0.55, 26.0);
+        c.flat(&move |p| sd_circle(to(p), e, 9.0) * k, eye, 1.5);
+        c.flat(&move |p| sd_circle(to(p), e + v(-2.5, -2.5), 2.6) * k, [1.0, 1.0, 1.0], 0.0);
+    } else {
+        for (e, r) in [(v(178.0, 100.0), v(15.0, 5.5)), (v(207.0, 100.0), v(5.0, 4.5))] {
+            c.glow(&move |p| sd_ellipse(to(p), e, r) * k, eye, 0.5, 22.0);
+            c.flat(&move |p| sd_ellipse(to(p), e, r) * k, eye, 0.0);
+            c.flat(&move |p| sd_ellipse(to(p), e, r * 0.4) * k, [1.0, 1.0, 1.0], 0.0);
         }
-        c.flat(&|p| sd_circle(to(p), v(130.0 + sx * 15.0, 74.0), 1.3) * k, mul(armor, 1.35), 0.6);
-        for j in 0..3 {
-            let y = 146.0 + j as f32 * 5.0;
-            c.flat(&|p| sd_seg(to(p), v(130.0 + sx * 3.0, y), v(130.0 + sx * 7.0, y + 2.0), 0.6, 0.6) * k, [0.05, 0.03, 0.08], 0.0);
-        }
-    }
-    // Interior panel lines (thin).
-    c.flat(&|p| sd_seg(to(p), v(112.0, 110.0), v(148.0, 110.0), 0.45, 0.45) * k, INK, 0.0);
-    for sx in [-1.0f32, 1.0] {
-        c.flat(&|p| sd_seg(to(p), v(130.0 + sx * 17.0, 114.0), v(130.0 + sx * 6.0, 162.0), 2.2, 1.4) * k, accent, 0.0);
-        c.flat(&|p| sd_seg(to(p), v(130.0 + sx * 21.0, 70.0), v(130.0 + sx * 12.0, 46.0), 0.4, 0.4) * k, INK, 0.0);
-    }
-    c.flat(&|p| sd_seg(to(p), v(122.0, 142.0), v(138.0, 142.0), 0.7, 0.7) * k, INK, 0.0);
-    // Recessed visor with glowing eyes and bloom.
-    let visor = vec![v(112.0, 78.0), v(148.0, 78.0), v(145.0, 100.0), v(115.0, 100.0)];
-    c.flat(&|p| (sd_poly(to(p), &visor) - 1.5) * k, mul(armor, 0.32), 0.0);
-    c.flat(&|p| (sd_poly(to(p), &visor) + 1.0) * k, [0.04, 0.03, 0.06], 0.0);
-    let eyes: Vec<(Vec2, Vec2)> = if unit00 { vec![(v(130.0, 89.0), v(8.0, 8.0))] } else { vec![(v(121.0, 90.0), v(5.5, 3.4)), (v(139.0, 90.0), v(5.5, 3.4))] };
-    for (e, r) in eyes {
-        c.glow(&move |p| sd_ellipse(to(p), e, r) * k, eye, 0.5, 26.0);
-        c.flat(&move |p| sd_ellipse(to(p), e, r) * k, eye, 0.0);
-        c.flat(&move |p| sd_ellipse(to(p), e, r * 0.45) * k, [1.0, 1.0, 1.0], 0.0);
-    }
-    if !unit00 {
-        // The single long horn, sweeping off the top of the frame.
-        let horn = vec![v(124.0, 58.0), v(128.5, -40.0), v(132.5, -40.0), v(137.0, 58.0)];
-        c.painted(&|p| sd_poly(to(p), &horn) * k, &|p| shade(mul(armor, 1.1), p, v(131.0, 10.0)), 6.0, rim, rdir, 9.0);
-        c.flat(&|p| sd_seg(to(p), v(131.5, 50.0), v(130.6, -30.0), 0.5, 0.3) * k, mul(armor, 0.55), 0.0);
-        c.painted(&|p| sd_ellipse(to(p), v(130.5, 58.0), v(10.0, 5.0)) * k, &|p| shade(mul(armor, 0.8), p, v(130.0, 58.0)), 4.0, rim, rdir, 4.0);
+        // The single long horn, sweeping up and forward off the frame.
+        let horn = vec![v(160.0, 50.0), v(186.0, 46.0), v(250.0, -110.0), v(240.0, -116.0)];
+        c.painted(&poly(horn), &shade(mul(armor, 1.12), v(200.0, -20.0), 60.0), 6.0, rim, rdir, 10.0);
+        c.flat(&seg(v(176.0, 44.0), v(242.0, -100.0), 0.5), mul(armor, 0.5), 0.0);
+        c.painted(&|p| sd_ellipse(to(p), v(173.0, 50.0), v(17.0, 7.0)) * k, &shade(mul(armor, 0.8), v(173.0, 50.0), 15.0), 4.0, rim, rdir, 4.0);
     }
     c.image()
 }
