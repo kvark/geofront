@@ -52,6 +52,8 @@ pub struct Magi {
     art: Option<art::Art>,
     phases: phase::Phases,
     readouts: readout::Readouts,
+    /// Harness only: GEOFRONT_STAMP_DEMO=1 queues three blocked hits once.
+    demo_chain: bool,
 }
 
 struct Vote {
@@ -83,6 +85,7 @@ impl Magi {
             art: None,
             phases: phase::Phases::new(),
             readouts: readout::Readouts::default(),
+            demo_chain: std::env::var_os("GEOFRONT_STAMP_DEMO").is_some(),
         }
     }
 
@@ -189,7 +192,17 @@ impl Magi {
         // wipe; a banner holds the wipe; numbers, stamps and the card wait
         // while a full-frame beat or a wipe is up.
         let cut = self.cutin.remaining() > 0.0;
-        let banner_up = self.pattern_t > 0.0 || self.emergency_t > 0.0;
+        let mut banner_up = self.pattern_t > 0.0 || self.emergency_t > 0.0;
+        if self.demo_chain && view == ViewMode::Battle && !cut && self.clock > 1.0 {
+            // Harness: skip the banner so the stamps show on a clean frame.
+            self.demo_chain = false;
+            self.pattern_t = 0.0;
+            self.emergency_t = 0.0;
+            banner_up = false;
+            if let Some(m) = mission.mech(player) {
+                self.readouts.demo_chain(cell_to_world(m.position) + Vec3::Y * 3.0);
+            }
+        }
         self.readouts.tick(if cut || banner_up || self.phases.wipe_visible() { 0.0 } else { dt });
         self.phases.observe(mission, dt, cut || banner_up || self.cross_up);
         let battle = view == ViewMode::Battle;
@@ -247,7 +260,11 @@ impl Magi {
         // tags or MAGI panel over them.
         let result = self.phases.result_visible();
         if !result && !self.full_frame() {
-            self.tags(painter, mission, screen, player, enemy, s);
+            // The establishing shot of a kill shows the cross and the city,
+            // not callout tags.
+            if !self.cross_up {
+                self.tags(painter, mission, screen, player, enemy, s);
+            }
             // The panel has nothing to say during a kill (it would sit on
             // RESOLUTION PENDING): hide it until the cross is gone.
             if !self.cross_up {
@@ -273,7 +290,7 @@ impl Magi {
         // number never lands on the title or on PATTERN BLUE.
         let banner_up = self.pattern_t > 0.0 || self.emergency_t > 0.0;
         if self.cutin.remaining() <= 0.0 && !banner_up && !self.phases.wipe_visible() && !result {
-            self.readouts.show(painter, view_rect, s, &project, unit, self.clock);
+            self.readouts.show(painter, view_rect, s, &project, unit, self.clock, self.cross_up);
         }
         // Banners last, so damage numbers never sit on top of them.
         let banner = match self.forced {

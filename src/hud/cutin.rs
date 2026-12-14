@@ -191,30 +191,71 @@ impl CutIn {
             let rr = (0.15 + 0.07 * k as f32) * w;
             p.circle_filled(view.center() + Vec2::new(w * 0.12, view.height() * 0.22), rr, col(glow, 0.05 * vis));
         }
-        // Smoke: chains of soft circles drifting left, a different set per unit.
+        // Smoke: stylised cel wisps drifting left, hard-edged and tapered
+        // to a point, a lit upper half over a darker lower half; a different
+        // set per unit.
         let seed = card.mech_id as f32 * 1.7 + if angel { 9.0 } else { 0.0 };
-        for k in 0..6 {
+        let lit = [
+            smoke[0] + (glow[0] - smoke[0]) * 0.8,
+            smoke[1] + (glow[1] - smoke[1]) * 0.8,
+            smoke[2] + (glow[2] - smoke[2]) * 0.8,
+        ];
+        let dark = [smoke[0] * 2.2, smoke[1] * 2.2, smoke[2] * 2.2];
+        for k in 0..7 {
             let fk = k as f32;
-            let y0 = view.min.y + view.height() * (0.15 + ((seed + fk) * 0.618).fract() * 0.75);
-            let x0 = view.min.x + w * (((seed + fk * 1.3) * 0.37).fract() * 1.2 - 0.1) - self.t * 40.0 * s * (1.0 + fk * 0.2);
-            for j in 0..9 {
-                let fj = j as f32;
-                let c = Pos2::new(x0 + fj * w * 0.055, y0 + (fj * 0.7 + seed + fk).sin() * view.height() * 0.035);
-                let rr = (16.0 + fj * 4.5 + fk * 2.0) * s;
-                p.circle_filled(c, rr, col(smoke, 0.16 * vis));
+            let y0 = view.min.y + view.height() * (0.12 + ((seed + fk) * 0.618).fract() * 0.76);
+            let len = w * (0.42 + ((seed + fk * 0.7) * 0.31).fract() * 0.3);
+            let x0 = view.min.x + w * (((seed + fk * 1.3) * 0.37).fract() * 1.1 - 0.05) - self.t * 46.0 * s * (1.0 + fk * 0.2);
+            let wid = (20.0 + ((seed + fk) * 0.53).fract() * 22.0) * s;
+            let n = 16usize;
+            let (mut top, mut mid, mut low) = (Vec::new(), Vec::new(), Vec::new());
+            for j in 0..=n {
+                let u = j as f32 / n as f32;
+                let half = wid * (1.0 - u).powf(0.85) * (u * 7.0 + 0.3).min(1.0) * (1.0 + 0.16 * (u * 11.0 + seed + fk).sin());
+                let spine = Pos2::new(x0 + u * len, y0 + (u * 3.4 + seed + fk).sin() * wid * 0.45);
+                top.push(spine + Vec2::new(0.0, -half * 0.62));
+                mid.push(spine);
+                low.push(spine + Vec2::new(0.0, half * 0.55));
             }
+            for (edge_a, edge_b, c) in [(&top, &mid, lit), (&mid, &low, dark)] {
+                let mut m = epaint::Mesh::default();
+                let a = 0.62 * vis;
+                for j in 0..=n {
+                    m.colored_vertex(edge_a[j], pm(c, a));
+                    m.colored_vertex(edge_b[j], pm(c, a));
+                }
+                for j in 0..n as u32 {
+                    let b = j * 2;
+                    m.add_triangle(b, b + 1, b + 2);
+                    m.add_triangle(b + 1, b + 3, b + 2);
+                }
+                p.add(Shape::mesh(m));
+            }
+            // Hard ink edge on the upper rim and a thin highlight along it.
+            p.add(Shape::line(top.clone(), st(1.4 * s, with_alpha(Color32::from_rgb((lit[0] * 255.0) as u8, (lit[1] * 255.0) as u8, (lit[2] * 255.0) as u8), 0.8 * vis))));
         }
-        // Radial speed lines: from behind the head, then from the muzzle.
+        // Radial speed lines: from behind the head, then from the muzzle:
+        // fine hard lines plus a few tapered wedges.
         let c = if second { view.right_top() + Vec2::new(-w * 0.05, h * 0.05) } else { view.center() + Vec2::new(w * 0.12, -h * 0.08) };
         let lt = if second { self.t - SPLIT } else { self.t };
-        let line_col = if angel { Color32::from_rgb(255, 140, 150) } else { Color32::WHITE };
-        for i in 0..72 {
+        let line_col = if angel { Color32::from_rgb(255, 205, 215) } else { Color32::WHITE };
+        for i in 0..84 {
             let f = i as f32;
             let ang = f * 2.399_963;
-            let r0 = (0.18 + (f * 0.618).fract() * 0.25) * w + lt * 900.0 * s;
+            let r0 = (0.16 + (f * 0.618).fract() * 0.25) * w + lt * 900.0 * s;
             let len = (0.2 + (f * 0.37).fract() * 0.5) * w;
             let d = Vec2::new(ang.cos(), ang.sin());
-            p.line_segment([c + d * r0, c + d * (r0 + len)], st((1.0 + (f * 0.71).fract() * 2.5) * s, with_alpha(line_col, 0.28 * vis)));
+            p.line_segment([c + d * r0, c + d * (r0 + len)], st((1.6 + (f * 0.71).fract() * 3.4) * s, with_alpha(line_col, 0.6 * vis)));
+        }
+        for i in 0..14 {
+            let f = i as f32;
+            let ang = f * 0.449 + 0.3;
+            let r0 = (0.2 + (f * 0.43).fract() * 0.2) * w + lt * 700.0 * s;
+            let len = (0.35 + (f * 0.29).fract() * 0.3) * w;
+            let d = Vec2::new(ang.cos(), ang.sin());
+            let n = d.rot90();
+            let wd = (5.0 + (f * 0.77).fract() * 7.0) * s;
+            p.add(Shape::convex_polygon(vec![c + d * r0 + n * wd, c + d * (r0 + len), c + d * r0 - n * wd], with_alpha(line_col, 0.26 * vis), epaint::Stroke::NONE));
         }
         // The illustration covering the view, with a slow push and a whip
         // in/out; the second beat whips in from the other side.

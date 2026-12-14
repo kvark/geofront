@@ -20,6 +20,8 @@ struct Pop {
     stamps: Vec<(&'static str, Color32)>,
     col: Color32,
     big: bool,
+    /// Identical results merged into this one ('BLOCKED x3').
+    count: u32,
     delay: f32,
     age: f32,
 }
@@ -113,15 +115,7 @@ impl Readouts {
             self.gap = 0.0;
         }
         let text = if destroyed { String::new() } else { text };
-        self.pops.push(Pop {
-            world,
-            text,
-            stamps,
-            col,
-            big: crit || core || destroyed,
-            delay: 0.38,
-            age: 0.0,
-        });
+        self.push_pop(world, text, stamps, col, crit || core || destroyed, destroyed);
         let (head, head_col) = if destroyed {
             // The bold world stamp says DESTROYED; the card stays terse.
             ("KILL", RED)
@@ -155,6 +149,30 @@ impl Readouts {
         });
     }
 
+    /// Queue one number or stamp. A run of the same result (BLOCKED, BLOCKED,
+    /// ...) is one stamp with a count, not a queue to sit through.
+    fn push_pop(&mut self, world: Vec3, text: String, stamps: Vec<(&'static str, Color32)>, col: Color32, big: bool, destroyed: bool) {
+        let merged = match self.pops.last_mut() {
+            Some(last) if !destroyed && last.text == text && last.stamps.len() == stamps.len() && last.stamps.iter().zip(&stamps).all(|(x, y)| x.0 == y.0) && last.age < POP_SECS * 0.5 => {
+                last.count += 1;
+                last.age = last.age.min(0.2);
+                true
+            }
+            _ => false,
+        };
+        if !merged {
+            self.pops.push(Pop { world, text, stamps, col, big, count: 1, delay: 0.38, age: 0.0 });
+        }
+    }
+
+    /// Review hook (GEOFRONT_STAMP_DEMO): three blocked hits in a row, which
+    /// merge into one 'BLOCKED x3' stamp.
+    pub fn demo_chain(&mut self, world: Vec3) {
+        for _ in 0..3 {
+            self.push_pop(world, "BLOCKED".to_string(), Vec::new(), CYAN, false, false);
+        }
+    }
+
     pub fn tick(&mut self, dt: f32) {
         // Numbers come out one at a time with a short gap; the queue runs
         // faster the longer it is.
@@ -166,11 +184,12 @@ impl Readouts {
             if p.delay > 0.0 {
                 p.delay -= dt;
             } else {
-                p.age += dt * if queued { 1.8 } else { 1.0 };
+                // Long queues run faster still: 1x alone, 1.8x for two, then up to 3.4x.
+                p.age += dt * if queued { 1.8 + 0.8 * (pops_len as f32 - 2.0).clamp(0.0, 2.0) } else { 1.0 };
             }
             if self.pops[0].age >= POP_SECS {
                 self.pops.remove(0);
-                self.gap = 0.14;
+                self.gap = if self.pops.len() > 2 { 0.05 } else { 0.14 };
             }
         }
         if let Some(c) = &mut self.card {
@@ -191,22 +210,27 @@ impl Readouts {
         (c.target == unit && c.delay <= 0.0 && c.limb_after < c.limb_before).then_some((c.limb, c.age))
     }
 
-    pub fn show(&self, p: &Painter, view: Rect, s: f32, project: &dyn Fn(Vec3) -> Option<Pos2>, unit: Option<&Mech>, clock: f32) {
+    pub fn show(&self, p: &Painter, view: Rect, s: f32, project: &dyn Fn(Vec3) -> Option<Pos2>, unit: Option<&Mech>, clock: f32, away: bool) {
         if let Some(m) = unit {
             self.diagram(p, view, m, s, clock);
         }
         for pop in self.pops.iter().take(1).filter(|q| q.delay <= 0.0 && self.gap <= 0.0) {
-            self.pop(p, pop, s, project, view);
+            self.pop(p, pop, s, project, view, away);
         }
         if let Some(c) = self.card.as_ref().filter(|c| c.delay <= 0.0) {
             self.card(p, view, c, s);
         }
     }
 
-    fn pop(&self, p: &Painter, pop: &Pop, s: f32, project: &dyn Fn(Vec3) -> Option<Pos2>, view: Rect) {
-        let Some(base) = project(pop.world) else {
+    fn pop(&self, p: &Painter, pop: &Pop, s: f32, project: &dyn Fn(Vec3) -> Option<Pos2>, view: Rect, away: bool) {
+        // A kill under the establishing shot: the plate leaves the cross and
+        // its base, to the top-left corner, a little smaller.
+        let corner = away && pop.stamps.iter().any(|(t, _)| *t == "DESTROYED");
+        let s = if corner { s * 0.8 } else { s };
+        let Some(base) = project(pop.world).or(corner.then(|| view.center())) else {
             return;
         };
+        let label = if pop.count > 1 { format!("{} x{}", pop.text, pop.count) } else { pop.text.clone() };
         let t = pop.age;
         // Pop (overshoot), then rise and fall under gravity; fade at the end.
         let scale = 1.0 + 0.9 * (1.0 - t / 0.14).max(0.0) + 0.06 * (t * 30.0).sin() * (1.0 - t / 0.5).max(0.0);
@@ -225,9 +249,9 @@ impl Readouts {
                 let g = p.layout_no_wrap(txt.to_string(), FontId::proportional(stamp_sz(txt)), Color32::WHITE);
                 g.size().x * 0.5 + 24.0 * s
             })
-            .fold(p.layout_no_wrap(pop.text.clone(), FontId::proportional(size), Color32::WHITE).size().x * 0.5, f32::max)
+            .fold(p.layout_no_wrap(label.clone(), FontId::proportional(size), Color32::WHITE).size().x * 0.5, f32::max)
             + 8.0 * s;
-        let num_h = if pop.text.is_empty() { size * 0.25 } else { size * 1.15 };
+        let num_h = if label.is_empty() { size * 0.25 } else { size * 1.15 };
         let above = num_h + pop.stamps.len() as f32 * 34.0 * s + 12.0 * s;
         let magi = Rect::from_min_size(view.min, Vec2::new(330.0 * s, 170.0 * s));
         let left = base + Vec2::new(-90.0 * s, -rise * s);
@@ -239,11 +263,14 @@ impl Readouts {
         if pos.x - half < magi.max.x && pos.y - above < magi.max.y {
             pos.y = (magi.max.y + above).min(bottom.max(magi.max.y + above));
         }
+        if corner {
+            pos = Pos2::new(view.min.x + half + 18.0 * s, view.min.y + above + 18.0 * s);
+        }
         let col = with_alpha(pop.col, fade);
         // Hard drop shadow, then the number.
-        if !pop.text.is_empty() {
-            slanted(p, pos + Vec2::new(3.0 * s, 3.0 * s), &pop.text, size, with_alpha(Color32::BLACK, fade * 0.9), Align2::CENTER_BOTTOM);
-            slanted(p, pos, &pop.text, size, col, Align2::CENTER_BOTTOM);
+        if !label.is_empty() {
+            slanted(p, pos + Vec2::new(3.0 * s, 3.0 * s), &label, size, with_alpha(Color32::BLACK, fade * 0.9), Align2::CENTER_BOTTOM);
+            slanted(p, pos, &label, size, col, Align2::CENTER_BOTTOM);
         }
         // Stamps stack above the number and slam in with a little shake.
         for (i, (txt, c)) in pop.stamps.iter().enumerate() {
