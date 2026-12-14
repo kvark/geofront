@@ -8,6 +8,7 @@
 
 mod art;
 mod cutin;
+mod phase;
 mod draw;
 mod readout;
 
@@ -47,6 +48,7 @@ pub struct Magi {
     cutin: cutin::CutIn,
     /// Cut-in illustrations, baked on the first battle frame.
     art: Option<art::Art>,
+    phases: phase::Phases,
     readouts: readout::Readouts,
 }
 
@@ -76,6 +78,7 @@ impl Magi {
             forced,
             cutin: cutin::CutIn::new(),
             art: None,
+            phases: phase::Phases::new(),
             readouts: readout::Readouts::default(),
         }
     }
@@ -119,9 +122,10 @@ impl Magi {
 
     /// A strike resolved (CombatFx::Result): damage number and result card.
     pub fn result(&mut self, mission: &Mission, fx: CombatFx) {
-        let CombatFx::Result { target_id, .. } = fx else {
+        let CombatFx::Result { target_id, attacker_id, dmg, .. } = fx else {
             return;
         };
+        self.phases.strike(mission, attacker_id, dmg);
         let Some(t) = mission.mech(target_id) else {
             return;
         };
@@ -162,6 +166,7 @@ impl Magi {
         self.clock = (self.clock + dt) % 600.0;
         self.cutin.tick(dt);
         self.readouts.tick(dt);
+        self.phases.observe(mission, dt);
         let battle = view == ViewMode::Battle;
         let angels = mission.living_mechs(Team::Enemy).filter(|m| m.alien.is_some()).count();
         if battle && (!self.was_battle || angels > self.angels) && angels > 0 {
@@ -235,6 +240,8 @@ impl Magi {
         if let Some((b, left, age)) = banner.filter(|(b, _, _)| *b != Banner::Off) {
             self.banner(painter, view_rect, b, left, age, angels, s);
         }
+        self.phases.show_wipe(painter, view_rect, s);
+        self.phases.show_result(painter, view_rect, s, mission, self.art.as_ref());
     }
 
     /// Project a world point to screen points (full window, since the 3D

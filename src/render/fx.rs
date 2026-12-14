@@ -32,7 +32,8 @@ const SHOCK_R: [f32; 4] = [1.4, 2.8, 4.3, 5.8];
 const FLARE_R: [f32; 3] = [0.42, 0.66, 0.95];
 const DIM_R: [f32; 4] = [0.3, 0.4, 0.52, 0.68];
 const PILLAR_H: f32 = 24.0;
-const BAR_Y: f32 = 8.0;
+/// Crossbar at ~73% of the pillar, as in the NGE crosses.
+const BAR_Y: f32 = 17.5;
 const BAR_HALF: f32 = 3.0;
 /// Beacon halo radii: small in the street, big for the surface overview.
 const BLINK_R: [f32; 3] = [0.32, 0.8, 1.5];
