@@ -33,6 +33,11 @@ const FLAME_R: [f32; 2] = [0.2, 0.36];
 const CHUNK_R: [f32; 2] = [0.13, 0.24];
 const HEX_R: [f32; 4] = [0.7, 1.15, 1.65, 2.2];
 const SHOCK_R: [f32; 4] = [1.4, 2.8, 4.3, 5.8];
+/// Eva ground rings: (radius, band width) of the outer and the inner ring.
+/// Height and half-width of the light column over each player Eva in a kill shot.
+const EVA_BEAM_H: f32 = 36.0;
+const EVA_BEAM_HALF: f32 = 0.5;
+const EVA_RING_R: [(f32, f32); 2] = [(3.2, 0.42), (2.2, 0.16)];
 const FLARE_R: [f32; 3] = [0.42, 0.66, 0.95];
 const DIM_R: [f32; 4] = [0.3, 0.4, 0.52, 0.68];
 const PILLAR_H: f32 = 24.0;
@@ -47,6 +52,25 @@ const BAR_THICK: f32 = 0.7;
 const BLINK_R: [f32; 3] = [0.32, 0.8, 1.5];
 /// Seconds the cross blast lives: rise, hold, launch.
 const BLAST_SECS: f32 = 2.6;
+
+/// Height of the cross's foot above its ground point at 'age' seconds: it
+/// climbs out of the street (negative), holds, then launches skyward.
+fn cross_y(a: f32) -> f32 {
+    if a < 0.28 {
+        -PILLAR_H * (1.0 - super::smooth01(a / 0.28))
+    } else if a < 1.5 {
+        0.0
+    } else {
+        let u = a - 1.5;
+        28.0 * u * u + 4.0 * u
+    }
+}
+
+/// How far the standing cross has lifted off the street (0 until the launch):
+/// the kill camera follows it up.
+pub fn cross_lift(age: f32) -> f32 {
+    cross_y(age).max(0.0)
+}
 /// Max smoke puffs alive (lavapipe budget).
 const MAX_PARTICLES: usize = 260;
 
@@ -70,9 +94,16 @@ enum Shape {
     CrossHalo(usize),
     /// Faint vertical light shaft climbing from the cross into the sky.
     CrossShaft,
+    /// Amber rings (0 outer, 1 inner) on the ground under a player Eva while a cross is up.
+    EvaRing(usize),
+    /// Faint screen-door disc inside those rings.
+    EvaDisc,
+    /// Thin amber light column from a player Eva up past the rooftops, so it
+    /// reads from a vantage that cannot see the street.
+    EvaBeam,
 }
 
-const POOLS: usize = 34;
+const POOLS: usize = 38;
 
 fn pool_of(s: Shape) -> usize {
     match s {
@@ -91,6 +122,9 @@ fn pool_of(s: Shape) -> usize {
         Shape::CrossHalo(i) => 30 + i,
         Shape::CrossShaft => 32,
         Shape::CrossEdge => 33,
+        Shape::EvaRing(i) => 34 + i,
+        Shape::EvaDisc => 36,
+        Shape::EvaBeam => 37,
     }
 }
 
@@ -247,6 +281,21 @@ fn build_models(engine: &mut blade_engine::Engine) -> Vec<ModelHandle> {
     m.cuboid(Vec3::new(-0.07, -0.35, -SHAFT_HALF - 0.55), Vec3::new(0.0, PILLAR_H + 0.55, SHAFT_HALF + 0.55), Surf::Lamp, 0.5);
     m.cuboid(Vec3::new(-0.07, BAR_Y - BAR_THICK - 0.55, -BAR_HALF - 0.55), Vec3::new(0.0, BAR_Y + BAR_THICK + 0.55, BAR_HALF + 0.55), Surf::Lamp, 0.5);
     add(engine, "fx-cross-edge", glow([1.3, 0.04, 0.07]), m);
+    // Ground markers under the player Evas during a kill shot: two amber rings
+    // and a faint disc, big enough to read from the far establishing vantage.
+    for (i, (r, band)) in EVA_RING_R.into_iter().enumerate() {
+        let mut m = Mesh::default();
+        ring(&mut m, 28, r, band, Vec3::X, Vec3::Z, 0.0);
+        add(engine, &format!("fx-eva-ring-{i}"), glow([3.4, 1.55, 0.3]), m);
+    }
+    let mut m = Mesh::default();
+    ring(&mut m, 28, EVA_RING_R[0].0, EVA_RING_R[0].0, Vec3::X, Vec3::Z, 0.0);
+    add(engine, "fx-eva-disc", glow([2.4, 1.1, 0.2]), m);
+    // Two crossed plates, so the column reads from any side.
+    let mut m = Mesh::default();
+    m.cuboid(Vec3::new(-0.02, 0.0, -EVA_BEAM_HALF), Vec3::new(0.02, EVA_BEAM_H, EVA_BEAM_HALF), Surf::Lamp, 0.5);
+    m.cuboid(Vec3::new(-EVA_BEAM_HALF, 0.0, -0.02), Vec3::new(EVA_BEAM_HALF, EVA_BEAM_H, 0.02), Surf::Lamp, 0.5);
+    add(engine, "fx-eva-beam", glow([3.0, 1.45, 0.3]), m);
     out
 }
 
@@ -665,14 +714,7 @@ impl Fx {
         });
         for b in &blasts {
             let a = b.age;
-            let y = if a < 0.28 {
-                -PILLAR_H * (1.0 - super::smooth01(a / 0.28))
-            } else if a < 1.5 {
-                0.0
-            } else {
-                let u = a - 1.5;
-                28.0 * u * u + 4.0 * u
-            };
+            let y = cross_y(a);
             let flick = 1.0 + 0.12 * (a * 47.0).sin();
             let heat = if a < 1.5 { 1.0 } else { 1.0 - (a - 1.5) / (BLAST_SECS - 1.5) };
             let q = flick * heat + 0.15;
@@ -697,6 +739,21 @@ impl Fx {
                 let s = ((k * 4.0) as usize).min(3);
                 let f = (1.0 - k) * 1.8;
                 self.place(engine, Shape::Shock(s), b.pos + Vec3::Y * 0.08, Quat::IDENTITY, [f, f * 0.6, f * 0.45, FX_TAG]);
+            }
+        }
+        // Ground rings under the player Evas while a cross is up, so they read
+        // from the far establishing vantage where a body is a few pixels.
+        if let Some(b) = blasts.first() {
+            let fade_in = (b.age / 0.25).clamp(0.0, 1.0);
+            let fade_out = if b.age < 1.5 { 1.0 } else { (1.0 - (b.age - 1.5) / (BLAST_SECS - 1.5)).clamp(0.0, 1.0) };
+            let q = fade_in * fade_out * (0.8 + 0.2 * (self.t * 4.0).sin());
+            for m in mission.mechs.iter().filter(|m| !m.destroyed && m.team == crate::units::Team::Player && m.alien.is_none()) {
+                let Some(v) = visuals.get(&m.id) else { continue };
+                let at = Vec3::new(v.pos.x, b.pos.y + 0.1, v.pos.z);
+                self.place(engine, Shape::EvaRing(0), at + Vec3::Y * 0.04, Quat::IDENTITY, [q, q, q, FX_TAG]);
+                self.place(engine, Shape::EvaRing(1), at + Vec3::Y * 0.04, Quat::IDENTITY, [q, q, q, FX_TAG]);
+                self.place(engine, Shape::EvaDisc, at, Quat::IDENTITY, [q, q, q, 2.0 + 0.3 * fade_in * fade_out]);
+                self.place(engine, Shape::EvaBeam, at, Quat::IDENTITY, [q, q, q, 2.0 + 0.55 * fade_in * fade_out]);
             }
         }
         self.blasts = blasts;
@@ -873,6 +930,8 @@ mod tests {
             .chain([Shape::CrossCore, Shape::Flash])
             .chain((0..2).map(Shape::CrossHalo))
             .chain([Shape::CrossShaft, Shape::CrossEdge])
+            .chain((0..2).map(Shape::EvaRing))
+            .chain([Shape::EvaDisc, Shape::EvaBeam])
             .collect();
         let idx: Vec<usize> = shapes.iter().map(|&s| pool_of(s)).collect();
         assert_eq!(idx, (0..POOLS).collect::<Vec<_>>());

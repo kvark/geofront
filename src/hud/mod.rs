@@ -44,6 +44,9 @@ pub struct Magi {
     camera: Option<(Vec3, Quat, f32)>,
     /// An Angel death cross is standing (or fading) in the 3D view.
     cross_up: bool,
+    /// Frames the camera has been set while a cross is up: the HUD paints before
+    /// the frame's camera is known, so the first of them is the previous shot.
+    cross_cams: u32,
     /// Harness only (screenshots): GEOFRONT_MAGI_BANNER=pattern|emergency
     /// keeps that banner up, =off hides them.
     forced: Option<Banner>,
@@ -80,6 +83,7 @@ impl Magi {
             emergency_on: false,
             camera: None,
             cross_up: false,
+            cross_cams: 0,
             forced,
             cutin: cutin::CutIn::new(),
             art: None,
@@ -165,12 +169,18 @@ impl Magi {
     /// Whether a death cross is on screen: the phase wipe waits for it.
     pub fn set_cross(&mut self, up: bool) {
         self.cross_up = up;
+        if !up {
+            self.cross_cams = 0;
+        }
     }
 
     pub fn set_camera(&mut self, cam: &blade_engine::FrameCamera) {
         let o = cam.transform.orientation;
         let q = Quat::from_xyzw(o.v.x, o.v.y, o.v.z, o.s);
         self.camera = Some((Vec3::from(cam.transform.position), q, cam.fov_y));
+        if self.cross_up {
+            self.cross_cams += 1;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -203,6 +213,7 @@ impl Magi {
                 self.readouts.demo_chain(cell_to_world(m.position) + Vec3::Y * 3.0);
             }
         }
+        self.readouts.set_hold_kill(self.cross_up);
         self.readouts.tick(if cut || banner_up || self.phases.wipe_visible() { 0.0 } else { dt });
         self.phases.observe(mission, dt, cut || banner_up || self.cross_up);
         let battle = view == ViewMode::Battle;
@@ -264,7 +275,7 @@ impl Magi {
             // not callout tags.
             if !self.cross_up {
                 self.tags(painter, mission, screen, player, enemy, s);
-            } else {
+            } else if self.cross_cams > 0 {
                 self.eva_markers(painter, mission, screen, view_rect, s);
             }
             // The panel has nothing to say during a kill (it would sit on

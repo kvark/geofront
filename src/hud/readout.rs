@@ -11,6 +11,8 @@ use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Vec2};
 use glam::Vec3;
 
 const POP_SECS: f32 = 1.25;
+/// Pop age at which the fade begins; a held kill plate waits here.
+const POP_HOLD_AT: f32 = 0.8;
 const CARD_SECS: f32 = 2.4;
 const SLIDE: f32 = 0.2;
 
@@ -47,6 +49,8 @@ pub struct Readouts {
     /// Pause between one queued number and the next.
     gap: f32,
     card: Option<Card>,
+    /// A death cross is up: the DESTROYED plate holds.
+    hold_kill: bool,
 }
 
 fn ease_out(x: f32) -> f32 {
@@ -173,6 +177,11 @@ impl Readouts {
         }
     }
 
+    /// Keep the DESTROYED plate up while a death cross is on screen.
+    pub fn set_hold_kill(&mut self, hold: bool) {
+        self.hold_kill = hold;
+    }
+
     pub fn tick(&mut self, dt: f32) {
         // Numbers come out one at a time with a short gap; the queue runs
         // faster the longer it is.
@@ -186,6 +195,11 @@ impl Readouts {
             } else {
                 // Long queues run faster still: 1x alone, 1.8x for two, then up to 3.4x.
                 p.age += dt * if queued { 1.8 + 0.8 * (pops_len as f32 - 2.0).clamp(0.0, 2.0) } else { 1.0 };
+                // The kill plate sits in the corner at full strength for as long
+                // as the death cross is up, and fades once it is gone.
+                if self.hold_kill && p.stamps.iter().any(|(t, _)| *t == "DESTROYED") {
+                    p.age = p.age.min(POP_HOLD_AT);
+                }
             }
             if self.pops[0].age >= POP_SECS {
                 self.pops.remove(0);

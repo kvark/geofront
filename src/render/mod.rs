@@ -1,6 +1,7 @@
 //! Battle stage + city overview: Kenney road tiles, Space Kit underground,
 //! Procedural Eva mechs and Angels (src/procgen/units.rs), street/hangar lights.
 
+mod cross_frame;
 mod fx;
 mod skyline;
 mod traffic;
@@ -1682,8 +1683,16 @@ fn damp_step(change: f32, vel: f32, smooth_time: f32, dt: f32) -> (f32, f32) {
     ((change + temp) * k, (vel - omega * temp) * k)
 }
 
-fn frame_camera(eye: Vec3, focus: Vec3, fov_y: f32) -> blade_engine::FrameCamera {
-    let view = Mat4::look_at_rh(eye, focus, Vec3::Y);
+fn frame_camera(eye: Vec3, focus: Vec3, fov_y: f32, roll: f32) -> blade_engine::FrameCamera {
+    let mut up = Vec3::Y;
+    if roll != 0.0 {
+        let fwd = (focus - eye).normalize_or_zero();
+        let right0 = fwd.cross(Vec3::Y).normalize_or_zero();
+        let up0 = right0.cross(fwd);
+        let (s, c) = roll.sin_cos();
+        up = up0 * c - right0 * s;
+    }
+    let view = Mat4::look_at_rh(eye, focus, up);
     let world = view.inverse();
     let (_, rot, trans) = world.to_scale_rotation_translation();
     let q: Quat = rot;
@@ -1742,11 +1751,13 @@ pub struct CamRig {
     pub eye: Vec3,
     pub focus: Vec3,
     pub fov: f32,
+    /// Turn about the view axis, radians (the kill shot stands the cross upright with it).
+    pub roll: f32,
 }
 
 impl CamRig {
     pub fn frame(self) -> blade_engine::FrameCamera {
-        frame_camera(self.eye, self.focus, self.fov)
+        frame_camera(self.eye, self.focus, self.fov, self.roll)
     }
 }
 
@@ -1906,7 +1917,7 @@ fn two_shot(c: Vec3, evas: &[Vec3], fallback: Vec3, view: &CamView) -> Option<Ca
         "two_shot: cross {c:?} eye {eye:?} dist {dc:.1} pitch {:.1} deg fov {fov:.2} evas seen {seen:.2} framed {framed:.0} score {score:.0}",
         pitch.to_degrees()
     );
-    Some(CamRig { eye, focus, fov })
+    Some(CamRig { eye, focus, fov, roll: 0.0 })
 }
 
 fn clear_of_lamps(focus: Vec3, eye: Vec3) -> Vec3 {
@@ -1985,6 +1996,7 @@ impl CamSmoother {
             eye: cur.eye + (full.eye - base.eye),
             focus: cur.focus + (full.focus - base.focus),
             fov: cur.fov + (full.fov - base.fov),
+            roll: 0.0,
         }
         .frame()
     }
@@ -2100,15 +2112,15 @@ pub fn combat_rig(
             }
         }
         if let Some(eye) = wide.map(|v| v.eye) {
+            // The lens that fills about half the frame height is the starting
+            // point; the fit widens it and aims so the whole cross (tip,
+            // crossbar ends, base) sits inside the visible window with a margin,
+            // clear of the KILL card, following the cross up when it launches.
             let focus = c + Vec3::Y * 12.0;
-            // Lens chosen so the cross fills about half the frame height.
-            let fov: f32 = (2.0 * (skyline::CROSS_FRAME_H / (eye - focus).length()).atan()).clamp(skyline::MIN_FOV, 0.7);
-            let reach = (fov * 0.5).tan() * view.aspect * (eye - focus).length();
-            // Camera-right from the actual vantage (it may look from any side).
-            let right = (focus - eye).cross(Vec3::Y).normalize_or_zero();
-            let shift = right * (view.hud_frac * reach);
-            // The eye stays put (it was checked against the city); only the aim shifts.
-            return CamRig { eye, focus: focus + shift, fov };
+            let design: f32 = (2.0 * (skyline::CROSS_FRAME_H / (eye - focus).length()).atan()).clamp(skyline::MIN_FOV, 0.7);
+            let fit = cross_frame::fit(eye, c, fx::cross_lift(view.cross_age), view.aspect, view.hud_frac, design);
+            cross_frame::report(&fit, view.cross_age, view.aspect, view.hud_frac);
+            return CamRig { eye, focus: fit.focus, fov: fit.fov, roll: fit.roll };
         }
         // Back off in whichever direction the open street allows the most
         // room (the battle's own axis first), up to 40 m.
@@ -2158,16 +2170,16 @@ pub fn combat_rig(
             let ctr = Vec3::new(c.x, eye.y, c.z);
             let reach = (fov * 0.5).tan() * view.aspect * dh;
             let shift = side * (view.hud_frac * reach);
-            return CamRig { eye: eye + shift * 0.35, focus: ctr + shift, fov };
+            return CamRig { eye: eye + shift * 0.35, focus: ctr + shift, fov, roll: 0.0 };
         }
         let fov = fov_h.max(fov_w).clamp(1.0, 2.0);
         let reach = (fov * 0.5).tan() * view.aspect * (eye - top).length();
         let shift = side * (view.hud_frac * reach);
-        return CamRig { eye: eye + shift * 0.35, focus: top + shift, fov };
+        return CamRig { eye: eye + shift * 0.35, focus: top + shift, fov, roll: 0.0 };
     }
     let reach = (fov * 0.5).tan() * view.aspect * (eye - focus).length();
     let shift = side * (view.hud_frac * reach);
-    CamRig { eye: eye + shift * 0.35, focus: focus + shift + Vec3::Y * (0.2 + k * 0.4), fov }
+    CamRig { eye: eye + shift * 0.35, focus: focus + shift + Vec3::Y * (0.2 + k * 0.4), fov, roll: 0.0 }
 }
 
 /// Geofront overview: low enough to see the ceiling-hung towers.
@@ -2182,10 +2194,10 @@ pub fn city_camera(mode: ViewMode) -> blade_engine::FrameCamera {
             // between towers (Eva city establishing beat).
             let eye = Vec3::new(50.0, 20.0, -14.0);
             let focus = Vec3::new(0.0, 4.0, 8.0);
-            frame_camera(eye, focus, 0.76)
+            frame_camera(eye, focus, 0.76, 0.0)
         }
         ViewMode::CityUnderground => {
-            frame_camera(UG_EYE, UG_FOCUS, 0.95)
+            frame_camera(UG_EYE, UG_FOCUS, 0.95, 0.0)
         }
         ViewMode::Battle => FlyCam::from_eye_focus(
             Vec3::new(-1.5, 3.2, 11.0),
@@ -2332,7 +2344,7 @@ impl FlyCam {
     }
 
     pub fn camera(&self) -> blade_engine::FrameCamera {
-        frame_camera(self.pos, self.pos + self.look_dir(), 0.85)
+        frame_camera(self.pos, self.pos + self.look_dir(), 0.85, 0.0)
     }
 }
 

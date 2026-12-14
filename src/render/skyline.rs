@@ -259,8 +259,9 @@ fn with_heights<R>(f: impl FnOnce(&HeightMap) -> R) -> Option<R> {
 }
 
 impl HeightMap {
-    /// Evas in sight from 'eye': per Eva the fraction of its foot, chest and
-    /// head points that pass the strict test, summed (2.0 = both whole).
+    /// Evas in sight from 'eye': per Eva the fraction of its EVA_POINTS (feet to
+    /// head) that pass the strict test, summed (2.0 = both whole). A fractional
+    /// score, so a vantage that shows a bit more of an Eva wins a tie.
     fn evas_seen(&self, eye: Vec3, units: &[Vec3]) -> f32 {
         units
             .iter()
@@ -541,13 +542,17 @@ pub fn prewarm(c: Vec3, prefer: Vec3) {
 #[derive(Clone, Copy, Debug)]
 pub struct Vantage {
     pub eye: Vec3,
-    /// Evas in sight: the fraction of their foot, chest and head points that
-    /// pass the strict sight test, summed over the Evas (2.0 = both whole).
+    /// Evas in sight: the fraction of their EVA_POINTS that pass the strict
+    /// sight test, summed over the Evas (2.0 = both whole). This is a tiebreaker
+    /// only. It is 0.0 for both kills in the shipped scenario: the Evas stand in
+    /// street canyons that no vantage at a pitch of 15 degrees or less can see
+    /// into. The Evas are therefore marked in the wide shot by the HUD chevrons
+    /// (and the amber ground ring and beam), not by being visible.
     pub seen: f32,
 }
 
-/// Where an Eva's feet, chest and head are, above its ground position.
-const EVA_POINTS: [f32; 3] = [0.6, 2.0, 3.8];
+/// Heights above an Eva's ground position, from its feet to its head.
+const EVA_POINTS: [f32; 6] = [0.6, 1.5, 2.5, 3.5, 4.4, 5.2];
 
 /// Evas in sight from 'eye' (see Vantage::seen).
 pub fn evas_seen(eye: Vec3, units: &[Vec3]) -> f32 {
@@ -561,8 +566,9 @@ pub fn evas_seen(eye: Vec3, units: &[Vec3]) -> f32 {
 /// allows, sky behind it. The search ('prewarm' does it a slice per frame while
 /// the Angel lives) keeps the best few; the pick among them weighs the Evas
 /// ('units', their ground positions) heavily, by a strict sight test of their
-/// feet, chest and head. Chosen once per cross; 'seen' tells the caller when
-/// even the best leaves an Eva hidden.
+/// points from feet to head (a fraction, so it breaks ties). Chosen once per
+/// cross; 'seen' tells the caller when even the best leaves an Eva hidden
+/// (the Evas are then marked by chevrons only).
 pub fn establishing_eye(c: Vec3, prefer: Vec3, units: &[Vec3]) -> Option<Vantage> {
     let ukey = units.iter().fold(Vec3::ZERO, |a, u| a + (*u * 2.0).round());
     if let Some(p) = PICKS.with(|p| p.borrow().iter().find(|(k, u, _)| (*k - c).length() < 1.5 && *u == ukey).map(|(_, _, e)| *e)) {
