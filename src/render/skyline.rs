@@ -321,11 +321,16 @@ struct Search {
     tried: usize,
     spent_ms: f32,
     worst_ms: f32,
+    /// Running average of what one candidate costs, ms (native; wasm has no clock here).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    cand_ms: f32,
+    worst_cand_ms: f32,
+    slices: usize,
 }
 
 impl Search {
     fn new(c: Vec3, prefer: Vec3) -> Self {
-        Self { c, prefer: prefer.normalize_or_zero(), i: 0, top: Vec::new(), tried: 0, spent_ms: 0.0, worst_ms: 0.0 }
+        Self { c, prefer: prefer.normalize_or_zero(), i: 0, top: Vec::new(), tried: 0, spent_ms: 0.0, worst_ms: 0.0, cand_ms: 0.0, worst_cand_ms: 0.0, slices: 0 }
     }
 
     /// Examine up to 'n' candidates; true when the search is over.
@@ -333,11 +338,16 @@ impl Search {
         #[cfg(not(target_arch = "wasm32"))]
         let t0 = std::time::Instant::now();
         let mut done = false;
-        for _ in 0..n {
+        for _k in 0..n {
+            // The budget is checked before every candidate, and the next one is
+            // only started if the slice's cost plus a typical candidate (a
+            // running average, doubled for the dear ones) still fits.
             #[cfg(not(target_arch = "wasm32"))]
-            if t0.elapsed().as_secs_f32() * 1000.0 > budget_ms {
+            if _k > 0 && (t0.elapsed().as_secs_f32() * 1000.0 + 2.0 * self.cand_ms) > budget_ms {
                 break;
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            let tc = std::time::Instant::now();
             #[cfg(target_arch = "wasm32")]
             let _ = budget_ms;
             if self.i >= PER_TIER * TIERS.len() || (self.i > 0 && self.i % PER_TIER == 0 && !self.top.is_empty()) {
@@ -350,11 +360,18 @@ impl Search {
             let dist = EYE_DISTS[(j / EYE_DIRS) % EYE_DISTS.len()];
             let a = std::f32::consts::TAU * (j % EYE_DIRS) as f32 / EYE_DIRS as f32;
             self.eval(m, TIERS[tier], h, dist, Vec3::new(a.cos(), 0.0, a.sin()));
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let ms = tc.elapsed().as_secs_f32() * 1000.0;
+                self.worst_cand_ms = self.worst_cand_ms.max(ms);
+                self.cand_ms = if self.cand_ms == 0.0 { ms } else { self.cand_ms * 0.8 + ms * 0.2 };
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let ms = t0.elapsed().as_secs_f32() * 1000.0;
             self.spent_ms += ms;
+            self.slices += 1;
             self.worst_ms = self.worst_ms.max(ms);
         }
         done
@@ -474,12 +491,14 @@ fn cached(c: Vec3) -> Option<Candidates> {
 
 fn finish(s: Search) -> Candidates {
     info!(
-        "establishing_eye: cross {:?}: {} candidates scored, {} kept; search {:.1} ms total, longest slice {:.1} ms",
+        "establishing_eye: cross {:?}: {} candidates scored, {} kept; search {:.1} ms in {} slices, longest slice {:.1} ms, dearest candidate {:.1} ms",
         s.c,
         s.tried,
         s.top.len(),
         s.spent_ms,
-        s.worst_ms
+        s.slices,
+        s.worst_ms,
+        s.worst_cand_ms
     );
     ESTABLISH.with(|e| {
         let mut e = e.borrow_mut();
@@ -501,7 +520,7 @@ pub fn prewarm(c: Vec3, prefer: Vec3) {
         SEARCH.with(|s| {
             let mut s = s.borrow_mut();
             let search = s.get_or_insert_with(|| Search::new(c, prefer));
-            if search.step(m, if cfg!(target_arch = "wasm32") { 40 } else { 100_000 }, 1.5) {
+            if search.step(m, if cfg!(target_arch = "wasm32") { 16 } else { 100_000 }, 1.5) {
                 s.take()
             } else {
                 None

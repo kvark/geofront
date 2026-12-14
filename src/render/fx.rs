@@ -102,6 +102,29 @@ fn matte(c: [f32; 3], roughness: f32) -> MatSpec {
     MatSpec { color: [c[0], c[1], c[2], 1.0], metalness: 0.0, roughness, emissive: [0.0; 3] }
 }
 
+/// A flat plate (0.04 m thick, in the plane of 'along' and 'across') from
+/// 'a' to 'b' along 'along', 'half' wide about 'centre' on the 'across' axis.
+/// The ends taper linearly over 40% of the length: both ends when 'top' is 0,
+/// only the far (b) end when it is 1 (a pillar standing on the ground).
+fn taper_plate(m: &mut Mesh, along: Vec3, across: Vec3, a: f32, b: f32, half: f32, centre: f32, top: f32) {
+    const N: usize = 10;
+    let len = b - a;
+    let width = |s: f32| {
+        let t = (s - a) / len;
+        let edge = if top > 0.5 { (1.0 - t) / 0.4 } else { (t.min(1.0 - t)) / 0.4 };
+        half * edge.clamp(0.08, 1.0)
+    };
+    let n = along.cross(across);
+    let c = across * centre;
+    for k in 0..N {
+        let (s0, s1) = (a + len * k as f32 / N as f32, a + len * (k + 1) as f32 / N as f32);
+        let (w0, w1) = (width(s0), width(s1));
+        let q = [along * s0 - across * w0 + c, along * s0 + across * w0 + c, along * s1 + across * w1 + c, along * s1 - across * w1 + c];
+        m.quad(q, n * 0.02, Surf::Lamp, 0.5);
+        m.quad(q, -n * 0.02, Surf::Lamp, 0.5);
+    }
+}
+
 /// Flat band polygon (ring) in the plane spanned by u, v; both faces.
 fn ring(m: &mut Mesh, sides: usize, r: f32, band: f32, u: Vec3, v: Vec3, phase: f32) {
     let n = u.cross(v);
@@ -208,8 +231,10 @@ fn build_models(engine: &mut blade_engine::Engine) -> Vec<ModelHandle> {
     // (tint alpha 4 + opacity, saturated; see raster.wgsl): a wide faint one, a tight one.
     for (i, (sh, bh, bt)) in [(3.4f32, 8.6f32, 3.4f32), (1.9, 6.6, 1.9)].into_iter().enumerate() {
         let mut m = Mesh::default();
-        m.cuboid(Vec3::new(-0.02, -0.5, -sh), Vec3::new(0.02, PILLAR_H + sh * 0.6, sh), Surf::Lamp, 0.5);
-        m.cuboid(Vec3::new(-0.02, BAR_Y - bt, -bh), Vec3::new(0.02, BAR_Y + bt, bh), Surf::Lamp, 0.5);
+        // Both plates taper to a point at their free ends, so the screen-door
+        // edge there stays short instead of a long noisy rectangle end.
+        taper_plate(&mut m, Vec3::Y, Vec3::Z, -0.5, PILLAR_H + sh * 0.6, sh, 0.0, 1.0);
+        taper_plate(&mut m, Vec3::Z, Vec3::Y, -bh, bh, bt, BAR_Y, 0.0);
         add(engine, &format!("fx-cross-halo-{i}"), glow([6.0, 1.3, 0.55]), m);
     }
     // A faint column of light climbing past the cross into the sky.
