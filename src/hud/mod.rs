@@ -140,6 +140,11 @@ impl Magi {
         self.readouts.result(mission, fx, self.cutin.remaining() - 0.1, world);
     }
 
+    /// A full-frame cut-in covers the view (its art is baked).
+    fn full_frame(&self) -> bool {
+        self.cutin.full_frame_on() && self.art.as_ref().is_some_and(|a| a.ready())
+    }
+
     /// 0..1 camera push-in while a cut-in runs.
     pub fn push_in(&self) -> f32 {
         self.cutin.push_in()
@@ -167,7 +172,7 @@ impl Magi {
         self.cutin.tick(dt);
         // Hold damage numbers and the result card while a full-frame beat
         // covers the view; hold the phase wipe until any cut-in is done.
-        self.readouts.tick(if self.cutin.full_frame_on() { 0.0 } else { dt });
+        self.readouts.tick(if self.full_frame() { 0.0 } else { dt });
         self.phases.observe(mission, dt, self.cutin.remaining() > 0.0);
         let battle = view == ViewMode::Battle;
         let angels = mission.living_mechs(Team::Enemy).filter(|m| m.alien.is_some()).count();
@@ -197,6 +202,9 @@ impl Magi {
         if self.art.is_none() {
             self.art = Some(art::Art::bake(ctx, mission.pilots.iter().map(|p| p.id)));
         }
+        if let Some(art) = &mut self.art {
+            art.step(ctx);
+        }
         let painter = ctx
             .layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("magi-overlay")))
             .with_clip_rect(view_rect);
@@ -218,7 +226,7 @@ impl Magi {
         self.magi_panel(painter, view_rect, &votes, mission, s);
         if let Some(m) = mission.mech(player) {
             if let Some(pilot) = m.pilot_id.and_then(|id| mission.pilot(id)) {
-                if !self.cutin.full_frame_on() {
+                if !self.full_frame() {
                     self.sync_gauge(painter, view_rect, &m.name, &pilot.name, pilot.sync, pilot.stress, s);
                 }
             }
@@ -231,7 +239,7 @@ impl Magi {
         let project = |w: Vec3| self.project(screen, w);
         // The full-frame attack beat covers the bottom strip: hide the limb
         // diagram (drawn after the cut-in) while it runs.
-        let unit = if self.cutin.full_frame_on() { None } else { unit };
+        let unit = if self.full_frame() { None } else { unit };
         self.readouts.show(painter, view_rect, s, &project, unit, self.clock);
         // Banners last, so damage numbers never sit on top of them.
         let banner = match self.forced {

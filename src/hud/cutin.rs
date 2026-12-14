@@ -10,8 +10,11 @@ use crate::units::{AlienKind, LimbKind};
 use egui::{epaint, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Vec2};
 
 /// Length of a cut-in; the attack window is never shorter than ~1 s.
-const PLAYER_SECS: f32 = 0.85;
-const ANGEL_SECS: f32 = 0.7;
+/// Two beats: the head close-up, then the raised-rifle body shot.
+const PLAYER_SECS: f32 = 1.1;
+/// When the player cut-in cuts from the head to the body shot.
+const SPLIT: f32 = 0.5;
+const ANGEL_SECS: f32 = 0.8;
 /// Cut-in on a killing blow (before the cross rises).
 const LETHAL_SECS: f32 = 0.5;
 /// Slide in / out time.
@@ -129,48 +132,73 @@ impl CutIn {
         }
     }
 
-    /// The full-frame player attack beat is on screen.
+    /// A full-frame cut-in (player or Angel) is on screen.
     pub fn full_frame_on(&self) -> bool {
-        self.card.as_ref().is_some_and(|c| c.angel.is_none()) && !self.lethal && self.t < self.dur
+        self.card.is_some() && !self.lethal && self.t < self.dur
     }
 
-    /// The player attack beat: a full-frame painted close-up of the Eva
-    /// (head, horn, shoulder) over radial speed lines, with the attack name
-    /// in a bottom strip beside the pilot bust. Art and title never overlap:
-    /// the title starts right of the bust and shrinks to fit.
-    fn full_frame(&self, p: &Painter, view: Rect, s: f32, art: &super::art::Art, card: &Card) {
+    /// Full-frame painted cut-in. Player: two SRW beats, the Eva head
+    /// close-up then a hard cut (white flash) to the raised-rifle body shot.
+    /// Angel: its close-up (Splinter's whips animate through baked frames)
+    /// on a red backdrop. Speed lines behind; the name in a bottom strip
+    /// beside a bust, fitted so art and title never overlap. Returns false
+    /// (use the band) until the illustrations are baked.
+    fn full_frame(&self, p: &Painter, view: Rect, s: f32, art: &super::art::Art, card: &Card) -> bool {
+        let second = card.angel.is_none() && self.t >= SPLIT;
+        let tex = match card.angel {
+            Some(kind) => art.angel_closeup(kind, self.t),
+            None if second => art.attack(card.mech_id),
+            None => art.closeup(card.mech_id),
+        };
+        let Some(tex) = tex else {
+            return false;
+        };
         let ease = |x: f32| 1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(3);
         let a_in = ease(self.t / 0.08);
         let a_out = ease((self.t - (self.dur - 0.1)) / 0.1);
         let vis = a_in * (1.0 - a_out);
         if vis <= 0.0 {
-            return;
+            return true;
         }
         let w = view.width();
         let h = view.height();
-        p.rect_filled(view, 0.0, Color32::from_rgba_unmultiplied(22, 10, 34, (235.0 * vis) as u8));
-        // Radial speed lines from behind the head.
-        let c = view.center() + Vec2::new(w * 0.12, -h * 0.08);
+        let angel = card.angel.is_some();
+        let bg = if angel { Color32::from_rgba_unmultiplied(40, 6, 14, (235.0 * vis) as u8) } else { Color32::from_rgba_unmultiplied(22, 10, 34, (235.0 * vis) as u8) };
+        p.rect_filled(view, 0.0, bg);
+        // Radial speed lines: from behind the head, then from the muzzle.
+        let c = if second { view.right_top() + Vec2::new(-w * 0.05, h * 0.05) } else { view.center() + Vec2::new(w * 0.12, -h * 0.08) };
+        let lt = if second { self.t - SPLIT } else { self.t };
+        let line_col = if angel { Color32::from_rgb(255, 140, 150) } else { Color32::WHITE };
         for i in 0..72 {
             let f = i as f32;
             let ang = f * 2.399_963;
-            let r0 = (0.18 + (f * 0.618).fract() * 0.25) * w + self.t * 900.0 * s;
+            let r0 = (0.18 + (f * 0.618).fract() * 0.25) * w + lt * 900.0 * s;
             let len = (0.2 + (f * 0.37).fract() * 0.5) * w;
             let d = Vec2::new(ang.cos(), ang.sin());
-            p.line_segment([c + d * r0, c + d * (r0 + len)], st((1.0 + (f * 0.71).fract() * 2.5) * s, with_alpha(Color32::WHITE, 0.28 * vis)));
+            p.line_segment([c + d * r0, c + d * (r0 + len)], st((1.0 + (f * 0.71).fract() * 2.5) * s, with_alpha(line_col, 0.28 * vis)));
         }
-        // The close-up, covering the view, with a slow push and a whip in/out.
-        let push = 1.12 - 0.1 * ease(self.t / self.dur);
+        // The illustration covering the view, with a slow push and a whip
+        // in/out; the second beat whips in from the other side.
+        let beat_t = if second { (self.t - SPLIT) / (self.dur - SPLIT) } else { self.t / if angel { self.dur } else { SPLIT } };
+        let push = 1.12 - 0.1 * ease(beat_t);
         let mut size = Vec2::new(w * push, w * push / 1.6);
         if size.y < h * push {
             size = Vec2::new(h * push * 1.6, h * push);
         }
-        let slide = ((1.0 - a_in) - a_out) * w * 0.35;
+        let enter = if second { -(1.0 - ease((self.t - SPLIT) / 0.08)) } else { 1.0 - a_in };
+        let slide = (enter - a_out) * w * 0.35 * if angel { -1.0 } else { 1.0 };
         let r = Rect::from_center_size(view.center() + Vec2::new(slide, -h * 0.04), size);
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-        p.image(art.closeup(card.mech_id).id(), r, uv, Color32::from_white_alpha((255.0 * vis) as u8));
-        // Bottom strip: pilot bust, then the title fitted to the space left.
-        let accent = AMBER;
+        p.image(tex.id(), r, uv, Color32::from_white_alpha((255.0 * vis) as u8));
+        // The hard cut between the beats: a white flash.
+        if card.angel.is_none() {
+            let fl = 1.0 - ((self.t - SPLIT) / 0.08).clamp(0.0, 1.0);
+            if self.t >= SPLIT && fl > 0.0 {
+                p.rect_filled(view, 0.0, Color32::from_white_alpha((200.0 * fl) as u8));
+            }
+        }
+        // Bottom strip: a bust, then the title fitted to the space left.
+        let accent = if angel { RED } else { AMBER };
         let sh = (h * 0.13).clamp(52.0, 96.0);
         let sy = view.max.y - sh * 1.9;
         let strip = Rect::from_min_max(Pos2::new(view.min.x, sy), Pos2::new(view.max.x, sy + sh));
@@ -178,8 +206,12 @@ impl CutIn {
         p.line_segment([strip.left_top(), strip.right_top()], st(3.0 * s, with_alpha(accent, vis)));
         p.line_segment([strip.left_bottom(), strip.right_bottom()], st(1.5 * s, with_alpha(accent, vis)));
         let bh = sh * 1.55;
-        let br = Rect::from_min_size(Pos2::new(view.min.x + 12.0 * s - slide * 0.3, strip.max.y - bh), Vec2::new(bh * 200.0 / 240.0, bh));
-        if let Some(t) = art.pilot(card.pilot_id) {
+        let (bust, aspect) = match card.angel {
+            Some(kind) => (Some(art.angel(kind)), 240.0 / 260.0),
+            None => (art.pilot(card.pilot_id), 200.0 / 240.0),
+        };
+        let br = Rect::from_min_size(Pos2::new(view.min.x + 12.0 * s - slide * 0.3, strip.max.y - bh), Vec2::new(bh * aspect, bh));
+        if let Some(t) = bust {
             p.image(t.id(), br, uv, Color32::from_white_alpha((255.0 * vis) as u8));
         }
         let tx = br.max.x + 14.0 * s;
@@ -193,6 +225,7 @@ impl CutIn {
         slanted(p, Pos2::new(tx + 3.0 * s, ty + 3.0 * s), &card.title, size, with_alpha(Color32::BLACK, vis), Align2::LEFT_TOP);
         let tr = slanted(p, Pos2::new(tx, ty), &card.title, size, with_alpha(Color32::WHITE, vis), Align2::LEFT_TOP);
         p.text(Pos2::new(tx + 4.0 * s, tr.max.y.min(strip.max.y - 12.0 * s)), Align2::LEFT_TOP, &card.line, FontId::proportional(11.0 * s), with_alpha(accent, vis));
+        true
     }
 
     pub fn show(&self, p: &Painter, view: Rect, s: f32, art: Option<&super::art::Art>) {
@@ -200,9 +233,10 @@ impl CutIn {
             return;
         };
         let angel = card.angel.is_some();
-        if let (false, Some(art), false) = (angel, art, self.lethal) {
-            self.full_frame(p, view, s, art, card);
-            return;
+        if let (Some(art), false) = (art, self.lethal) {
+            if self.full_frame(p, view, s, art, card) {
+                return;
+            }
         }
         // Slide: from the right for the player, from the left for Angels.
         let u_in = (self.t / SLIDE).min(1.0);
