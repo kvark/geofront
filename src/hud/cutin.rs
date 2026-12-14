@@ -160,8 +160,13 @@ impl CutIn {
         if vis <= 0.0 {
             return true;
         }
+        // Split: the art fills the top ~58% of the view; the live 3D scene
+        // (the units and the hit) stays visible below the title strip.
+        let full = view;
+        let view = Rect::from_min_max(full.min, Pos2::new(full.max.x, full.min.y + full.height() * 0.58));
+        let p = &p.with_clip_rect(view.intersect(p.clip_rect()));
         let w = view.width();
-        let h = view.height();
+        let h = full.height();
         let angel = card.angel.is_some();
         let bg = if angel { Color32::from_rgba_unmultiplied(40, 6, 14, (235.0 * vis) as u8) } else { Color32::from_rgba_unmultiplied(22, 10, 34, (235.0 * vis) as u8) };
         p.rect_filled(view, 0.0, bg);
@@ -182,12 +187,12 @@ impl CutIn {
         let beat_t = if second { (self.t - SPLIT) / (self.dur - SPLIT) } else { self.t / if angel { self.dur } else { SPLIT } };
         let push = 1.12 - 0.1 * ease(beat_t);
         let mut size = Vec2::new(w * push, w * push / 1.6);
-        if size.y < h * push {
-            size = Vec2::new(h * push * 1.6, h * push);
+        if size.y < view.height() * push {
+            size = Vec2::new(view.height() * push * 1.6, view.height() * push);
         }
         let enter = if second { -(1.0 - ease((self.t - SPLIT) / 0.08)) } else { 1.0 - a_in };
         let slide = (enter - a_out) * w * 0.35 * if angel { -1.0 } else { 1.0 };
-        let r = Rect::from_center_size(view.center() + Vec2::new(slide, -h * 0.04), size);
+        let r = Rect::from_center_size(view.center() + Vec2::new(slide, h * 0.02), size);
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         p.image(tex.id(), r, uv, Color32::from_white_alpha((255.0 * vis) as u8));
         // The hard cut between the beats: a white flash.
@@ -199,8 +204,8 @@ impl CutIn {
         }
         // Bottom strip: a bust, then the title fitted to the space left.
         let accent = if angel { RED } else { AMBER };
-        let sh = (h * 0.13).clamp(52.0, 96.0);
-        let sy = view.max.y - sh * 1.9;
+        let sh = (h * 0.11).clamp(48.0, 84.0);
+        let sy = view.max.y - sh;
         let strip = Rect::from_min_max(Pos2::new(view.min.x, sy), Pos2::new(view.max.x, sy + sh));
         p.rect_filled(strip, 0.0, with_alpha(Color32::BLACK, 0.8 * vis));
         p.line_segment([strip.left_top(), strip.right_top()], st(3.0 * s, with_alpha(accent, vis)));

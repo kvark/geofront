@@ -172,8 +172,13 @@ impl Magi {
         self.cutin.tick(dt);
         // Hold damage numbers and the result card while a full-frame beat
         // covers the view; hold the phase wipe until any cut-in is done.
-        self.readouts.tick(if self.full_frame() { 0.0 } else { dt });
-        self.phases.observe(mission, dt, self.cutin.remaining() > 0.0);
+        // One overlay at a time: a cut-in holds the banners and the phase
+        // wipe; a banner holds the wipe; numbers, stamps and the card wait
+        // while a full-frame beat or a wipe is up.
+        let cut = self.cutin.remaining() > 0.0;
+        let banner_up = self.pattern_t > 0.0 || self.emergency_t > 0.0;
+        self.readouts.tick(if self.full_frame() || self.phases.wipe_visible() { 0.0 } else { dt });
+        self.phases.observe(mission, dt, cut || banner_up);
         let battle = view == ViewMode::Battle;
         let angels = mission.living_mechs(Team::Enemy).filter(|m| m.alien.is_some()).count();
         if battle && (!self.was_battle || angels > self.angels) && angels > 0 {
@@ -187,8 +192,10 @@ impl Magi {
             self.emergency_t = EMERGENCY_SECS;
         }
         self.emergency_on = danger;
-        self.pattern_t = (self.pattern_t - dt).max(0.0);
-        self.emergency_t = (self.emergency_t - dt).max(0.0);
+        if !cut {
+            self.pattern_t = (self.pattern_t - dt).max(0.0);
+            self.emergency_t = (self.emergency_t - dt).max(0.0);
+        }
         if !battle {
             return;
         }
@@ -221,12 +228,17 @@ impl Magi {
 
     #[allow(clippy::type_complexity)]
     fn paint(&self, painter: &Painter, (mission, screen, view_rect, player, enemy, limb, angels, s): (&Mission, Rect, Rect, u32, u32, LimbKind, usize, f32)) {
-        self.tags(painter, mission, screen, player, enemy, s);
-        let votes = votes(mission, player, enemy, limb);
-        self.magi_panel(painter, view_rect, &votes, mission, s);
+        // The result screen and the split close-up stand alone: no callout
+        // tags or MAGI panel over them.
+        let result = self.phases.result_visible();
+        if !result && !self.full_frame() {
+            self.tags(painter, mission, screen, player, enemy, s);
+            let votes = votes(mission, player, enemy, limb);
+            self.magi_panel(painter, view_rect, &votes, mission, s);
+        }
         if let Some(m) = mission.mech(player) {
             if let Some(pilot) = m.pilot_id.and_then(|id| mission.pilot(id)) {
-                if !self.full_frame() {
+                {
                     self.sync_gauge(painter, view_rect, &m.name, &pilot.name, pilot.sync, pilot.stress, s);
                 }
             }
@@ -238,7 +250,7 @@ impl Magi {
         let unit = mission.mech(player);
         let project = |w: Vec3| self.project(screen, w);
         // Numbers, stamps and the card wait until the full-frame beat ends.
-        if !self.full_frame() {
+        if !self.full_frame() && !self.phases.wipe_visible() && !result {
             self.readouts.show(painter, view_rect, s, &project, unit, self.clock);
         }
         // Banners last, so damage numbers never sit on top of them.
@@ -252,7 +264,7 @@ impl Magi {
             }
             None => None,
         };
-        if let Some((b, left, age)) = banner.filter(|(b, _, _)| *b != Banner::Off) {
+        if let Some((b, left, age)) = banner.filter(|(b, _, _)| *b != Banner::Off && self.cutin.remaining() <= 0.0) {
             self.banner(painter, view_rect, b, left, age, angels, s);
         }
         self.phases.show_wipe(painter, view_rect, s);

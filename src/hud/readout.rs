@@ -317,12 +317,9 @@ impl Readouts {
         let h = 94.0 * s;
         let slide = (1.0 - ease_out(c.age / SLIDE)) + ease_out((c.age - (CARD_SECS - SLIDE)) / SLIDE);
         let r = Rect::from_min_size(
-            // Bottom right, unless it would overlap the sync gauge and unit
-            // status (which end at 324 * s): then it stacks above the strip.
-            Pos2::new(
-                view.max.x - 10.0 * s - w + slide * (w + 20.0 * s),
-                if view.max.x - 10.0 * s - w < view.min.x + 332.0 * s { view.max.y - 100.0 * s - h } else { view.max.y - 10.0 * s - h },
-            ),
+            // Top right: clear of the bottom HUD strip, the MAGI panel (top
+            // left) and the callout tags around the units.
+            Pos2::new(view.max.x - 10.0 * s - w + slide * (w + 20.0 * s), view.min.y + 10.0 * s),
             Vec2::new(w, h),
         );
         frame(p, octagon(r, 9.0 * s), INK, st(1.4, c.head_col));

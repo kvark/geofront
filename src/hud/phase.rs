@@ -133,6 +133,16 @@ impl Phases {
         slanted(p, c + Vec2::new(0.0, r * 0.12), &turn.to_string(), 26.0 * s * (r / (30.0 * s)), with_alpha(Color32::WHITE, fade), Align2::CENTER_CENTER);
     }
 
+    /// A phase wipe is on screen.
+    pub fn wipe_visible(&self) -> bool {
+        !self.busy && self.wipe.is_some_and(|(_, _, age)| age > 0.0)
+    }
+
+    /// The result screen is up (or fading in).
+    pub fn result_visible(&self) -> bool {
+        self.end.is_some_and(|(_, age)| age > RESULT_DELAY)
+    }
+
     /// Rank from turns, city damage and Evas lost; defeat is always C.
     fn rank(&self, mission: &Mission, won: bool) -> (&'static str, Color32) {
         if !won {
