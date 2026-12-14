@@ -8,8 +8,9 @@
 
 mod cutin;
 mod draw;
+mod readout;
 
-use crate::combat::{Grid, Mission, TurnPhase};
+use crate::combat::{CombatFx, Grid, Mission, TurnPhase};
 use crate::render::{cell_to_world, ViewMode};
 use crate::units::{LimbKind, Mech, Team};
 use draw::*;
@@ -43,6 +44,7 @@ pub struct Magi {
     /// keeps that banner up, =off hides them.
     forced: Option<Banner>,
     cutin: cutin::CutIn,
+    readouts: readout::Readouts,
 }
 
 struct Vote {
@@ -70,6 +72,7 @@ impl Magi {
             camera: None,
             forced,
             cutin: cutin::CutIn::new(),
+            readouts: readout::Readouts::default(),
         }
     }
 
@@ -110,6 +113,25 @@ impl Magi {
         self.cutin.strike(mission, attacker, target, limb);
     }
 
+    /// A strike resolved (CombatFx::Result): damage number and result card.
+    pub fn result(&mut self, mission: &Mission, fx: CombatFx) {
+        let CombatFx::Result { target_id, .. } = fx else {
+            return;
+        };
+        let Some(t) = mission.mech(target_id) else {
+            return;
+        };
+        if let CombatFx::Result { dmg, absorbed, field_broke, crit, core, destroyed, .. } = fx {
+            log::info!(
+                "READOUT at {:.2}s: dmg {dmg} absorbed={absorbed} break={field_broke} crit={crit} core={core} destroyed={destroyed}",
+                self.clock
+            );
+        }
+        let h = if t.alien.is_some() { 3.6 } else { 3.2 };
+        let world = cell_to_world(t.position) + Vec3::Y * h;
+        self.readouts.result(mission, fx, self.cutin.remaining() - 0.1, world);
+    }
+
     /// 0..1 camera push-in while a cut-in runs.
     pub fn push_in(&self) -> f32 {
         self.cutin.push_in()
@@ -135,6 +157,7 @@ impl Magi {
     ) {
         self.clock = (self.clock + dt) % 600.0;
         self.cutin.tick(dt);
+        self.readouts.tick(dt);
         let battle = view == ViewMode::Battle;
         let angels = mission.living_mechs(Team::Enemy).filter(|m| m.alien.is_some()).count();
         if battle && (!self.was_battle || angels > self.angels) && angels > 0 {
@@ -165,16 +188,27 @@ impl Magi {
             .with_clip_rect(view_rect);
         let s = (view_rect.height() / 540.0).clamp(0.75, 1.6);
 
-        self.tags(&painter, mission, screen, player, enemy, s);
+        // Egui's glyph atlas can grow while text is laid out, and the condensed
+        // text is tessellated here (not by egui) with the atlas size at that
+        // moment. Paint once clipped away to lay out every glyph, then for real,
+        // so no mesh is built with a stale atlas size (garbled labels).
+        let args = (mission, screen, view_rect, player, enemy, limb, angels, s);
+        self.paint(&painter.with_clip_rect(Rect::NOTHING), args);
+        self.paint(&painter, args);
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn paint(&self, painter: &Painter, (mission, screen, view_rect, player, enemy, limb, angels, s): (&Mission, Rect, Rect, u32, u32, LimbKind, usize, f32)) {
+        self.tags(painter, mission, screen, player, enemy, s);
         let votes = votes(mission, player, enemy, limb);
-        self.magi_panel(&painter, view_rect, &votes, mission, s);
+        self.magi_panel(painter, view_rect, &votes, mission, s);
         if let Some(m) = mission.mech(player) {
             if let Some(pilot) = m.pilot_id.and_then(|id| mission.pilot(id)) {
-                self.sync_gauge(&painter, view_rect, &m.name, &pilot.name, pilot.sync, pilot.stress, s);
+                self.sync_gauge(painter, view_rect, &m.name, &pilot.name, pilot.sync, pilot.stress, s);
             }
         }
         if self.emergency_on {
-            self.emergency_strip(&painter, view_rect, s);
+            self.emergency_strip(painter, view_rect, s);
         }
         let banner = match self.forced {
             Some(b) => Some((b, 1.0, 2.0)),
@@ -187,9 +221,12 @@ impl Magi {
             None => None,
         };
         if let Some((b, left, age)) = banner.filter(|(b, _, _)| *b != Banner::Off) {
-            self.banner(&painter, view_rect, b, left, age, angels, s);
+            self.banner(painter, view_rect, b, left, age, angels, s);
         }
-        self.cutin.show(&painter, view_rect, s);
+        self.cutin.show(painter, view_rect, s);
+        let unit = mission.mech(player);
+        let project = |w: Vec3| self.project(screen, w);
+        self.readouts.show(painter, view_rect, s, &project, unit, self.clock);
     }
 
     /// Project a world point to screen points (full window, since the 3D
