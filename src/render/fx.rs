@@ -34,7 +34,11 @@ const DIM_R: [f32; 4] = [0.3, 0.4, 0.52, 0.68];
 const PILLAR_H: f32 = 24.0;
 /// Crossbar at ~73% of the pillar, as in the NGE crosses.
 const BAR_Y: f32 = 17.5;
-const BAR_HALF: f32 = 3.0;
+const BAR_HALF: f32 = 5.2;
+/// Half-width of the shaft and half-height of the bar: bold enough to read
+/// from the far establishing vantage.
+const SHAFT_HALF: f32 = 0.8;
+const BAR_THICK: f32 = 0.7;
 /// Beacon halo radii: small in the street, big for the surface overview.
 const BLINK_R: [f32; 3] = [0.32, 0.8, 1.5];
 /// Seconds the cross blast lives: rise, hold, launch.
@@ -53,12 +57,18 @@ enum Shape {
     Flare(usize),
     DimCore(usize),
     Cross,
+    /// Dark red outline plate behind the cross.
+    CrossEdge,
     Blink(usize),
     CrossCore,
     Flash,
+    /// Screen-door glow plates around the cross (0: wide and faint, 1: tight).
+    CrossHalo(usize),
+    /// Faint vertical light shaft climbing from the cross into the sky.
+    CrossShaft,
 }
 
-const POOLS: usize = 30;
+const POOLS: usize = 34;
 
 fn pool_of(s: Shape) -> usize {
     match s {
@@ -74,6 +84,9 @@ fn pool_of(s: Shape) -> usize {
         Shape::Blink(i) => 25 + i,
         Shape::CrossCore => 28,
         Shape::Flash => 29,
+        Shape::CrossHalo(i) => 30 + i,
+        Shape::CrossShaft => 32,
+        Shape::CrossEdge => 33,
     }
 }
 
@@ -170,24 +183,41 @@ fn build_models(engine: &mut blade_engine::Engine) -> Vec<ModelHandle> {
     // proud of it (two objects, so the core can burn white while the rim
     // keeps its colour). The bar sits high and is slimmer than the shaft.
     let mut m = Mesh::default();
-    m.cuboid(Vec3::new(-0.05, 0.0, -0.2), Vec3::new(0.05, PILLAR_H, 0.2), Surf::Lamp, 0.5);
-    m.cuboid(Vec3::new(-0.05, BAR_Y - 0.13, -BAR_HALF), Vec3::new(0.05, BAR_Y + 0.13, BAR_HALF), Surf::Lamp, 0.5);
-    // Halo plates peek out around the rim so the edge glows past it.
-    m.cuboid(Vec3::new(-0.03, 0.0, -0.55), Vec3::new(0.03, PILLAR_H, 0.55), Surf::Lamp, 0.5);
-    m.cuboid(Vec3::new(-0.03, BAR_Y - 0.4, -BAR_HALF - 0.3), Vec3::new(0.03, BAR_Y + 0.4, BAR_HALF + 0.3), Surf::Lamp, 0.5);
-    add(engine, "fx-cross", glow([6.0, 0.45, 0.8]), m);
+    m.cuboid(Vec3::new(-0.06, 0.0, -SHAFT_HALF), Vec3::new(0.06, PILLAR_H, SHAFT_HALF), Surf::Lamp, 0.5);
+    m.cuboid(Vec3::new(-0.06, BAR_Y - BAR_THICK, -BAR_HALF), Vec3::new(0.06, BAR_Y + BAR_THICK, BAR_HALF), Surf::Lamp, 0.5);
+    // Bright yellow-orange body (a dark red edge plate behind it, CrossEdge,
+    // makes it pop against the dusk).
+    add(engine, "fx-cross", glow([9.0, 3.4, 0.7]), m);
     for (i, r) in BLINK_R.iter().enumerate() {
         let mut m = Mesh::default();
         m.sphere(Vec3::ZERO, *r, 3, 6, Surf::Lamp, 0.5);
         add(engine, &format!("fx-blink-{i}"), glow([7.0, 0.35, 0.18]), m);
     }
     let mut m = Mesh::default();
-    m.cuboid(Vec3::new(-0.1, 0.0, -0.065), Vec3::new(0.1, PILLAR_H + 0.4, 0.065), Surf::Lamp, 0.5);
-    m.cuboid(Vec3::new(-0.1, BAR_Y - 0.05, -BAR_HALF - 0.2), Vec3::new(0.1, BAR_Y + 0.05, BAR_HALF + 0.2), Surf::Lamp, 0.5);
+    m.cuboid(Vec3::new(-0.1, 0.0, -0.22), Vec3::new(0.1, PILLAR_H + 0.4, 0.22), Surf::Lamp, 0.5);
+    m.cuboid(Vec3::new(-0.1, BAR_Y - 0.22, -BAR_HALF - 0.2), Vec3::new(0.1, BAR_Y + 0.22, BAR_HALF + 0.2), Surf::Lamp, 0.5);
     add(engine, "fx-cross-core", glow([30.0, 26.0, 22.0]), m);
     let mut m = Mesh::default();
     m.sphere(Vec3::ZERO, 1.5, 5, 8, Surf::Lamp, 0.5);
     add(engine, "fx-flash", glow([14.0, 10.0, 8.0]), m);
+    // Glow halos: flat plates around the cross, drawn screen-door translucent
+    // (tint alpha 2 + opacity, see raster.wgsl): a wide faint one, a tight one.
+    for (i, (sh, bh, bt)) in [(3.4f32, 8.6f32, 3.4f32), (1.9, 6.6, 1.9)].into_iter().enumerate() {
+        let mut m = Mesh::default();
+        m.cuboid(Vec3::new(-0.02, -0.5, -sh), Vec3::new(0.02, PILLAR_H + sh * 0.6, sh), Surf::Lamp, 0.5);
+        m.cuboid(Vec3::new(-0.02, BAR_Y - bt, -bh), Vec3::new(0.02, BAR_Y + bt, bh), Surf::Lamp, 0.5);
+        add(engine, &format!("fx-cross-halo-{i}"), glow([6.0, 1.3, 0.55]), m);
+    }
+    // A faint column of light climbing past the cross into the sky.
+    let mut m = Mesh::default();
+    m.cuboid(Vec3::new(-0.02, PILLAR_H, -2.4), Vec3::new(0.02, 140.0, 2.4), Surf::Lamp, 0.5);
+    add(engine, "fx-cross-shaft", glow([5.0, 1.6, 0.9]), m);
+    // Dark red edge: slightly wider plates, so a bold outline shows around the
+    // bright body from any distance.
+    let mut m = Mesh::default();
+    m.cuboid(Vec3::new(-0.07, -0.35, -SHAFT_HALF - 0.55), Vec3::new(0.0, PILLAR_H + 0.55, SHAFT_HALF + 0.55), Surf::Lamp, 0.5);
+    m.cuboid(Vec3::new(-0.07, BAR_Y - BAR_THICK - 0.55, -BAR_HALF - 0.55), Vec3::new(0.0, BAR_Y + BAR_THICK + 0.55, BAR_HALF + 0.55), Surf::Lamp, 0.5);
+    add(engine, "fx-cross-edge", glow([1.3, 0.04, 0.07]), m);
     out
 }
 
@@ -450,15 +480,20 @@ impl Fx {
     }
 
     pub fn lights(&self) -> Vec<([f32; 3], [f32; 3], f32, f32)> {
-        self.blasts
-            .iter()
-            .filter(|b| b.age < 1.6)
-            .map(|b| {
+        let mut out = Vec::new();
+        for b in &self.blasts {
+            if b.age < 1.6 {
                 let k = 1.0 - (b.age / 1.6);
                 let p = b.pos + Vec3::Y * 3.0;
-                ([p.x, p.y, p.z], [1.0, 0.55, 0.25], 2600.0 * k * k, 16.0)
-            })
-            .collect()
+                out.push(([p.x, p.y, p.z], [1.0, 0.55, 0.25], 2600.0 * k * k, 16.0));
+            }
+            // The cross lights its street for as long as it burns: a warm red
+            // light at the bar, fading with the launch.
+            let heat = if b.age < 1.5 { 1.0 } else { (1.0 - (b.age - 1.5) / (BLAST_SECS - 1.5)).max(0.0) };
+            let p = b.pos + Vec3::Y * (BAR_Y - 2.0);
+            out.push(([p.x, p.y, p.z], [1.0, 0.3, 0.18], 2200.0 * heat, 30.0));
+        }
+        out
     }
 
     fn place(&mut self, engine: &mut blade_engine::Engine, s: Shape, pos: Vec3, rot: Quat, tint: [f32; 4]) {
@@ -611,6 +646,13 @@ impl Fx {
             self.place(engine, Shape::Cross, b.pos + Vec3::Y * y, b.rot, rim);
             let w = (1.15 * flick * heat + 0.15).max(0.0);
             self.place(engine, Shape::CrossCore, b.pos + Vec3::Y * y, b.rot, [w, w * 0.96, w * 0.92, FX_TAG]);
+            let e = (flick * heat).clamp(0.0, 1.0) * 0.9 + 0.1;
+            self.place(engine, Shape::CrossEdge, b.pos + Vec3::Y * y, b.rot, [e, e, e, FX_TAG]);
+            // Glow halos and the faint light shaft: screen-door translucent.
+            let op = heat.clamp(0.0, 1.0);
+            self.place(engine, Shape::CrossHalo(0), b.pos + Vec3::Y * y, b.rot, [1.0, 1.0, 1.0, 2.0 + 0.2 * op]);
+            self.place(engine, Shape::CrossHalo(1), b.pos + Vec3::Y * y, b.rot, [1.0, 1.0, 1.0, 2.0 + 0.4 * op]);
+            self.place(engine, Shape::CrossShaft, b.pos + Vec3::Y * y, b.rot, [1.0, 1.0, 1.0, 2.0 + 0.1 * op]);
             if a < 0.3 {
                 let k = a / 0.3;
                 let f = (1.0 - k) * (1.0 - k) * 1.1 + 0.05;
@@ -790,6 +832,8 @@ mod tests {
             .chain([Shape::Cross])
             .chain((0..3).map(Shape::Blink))
             .chain([Shape::CrossCore, Shape::Flash])
+            .chain((0..2).map(Shape::CrossHalo))
+            .chain([Shape::CrossShaft, Shape::CrossEdge])
             .collect();
         let idx: Vec<usize> = shapes.iter().map(|&s| pool_of(s)).collect();
         assert_eq!(idx, (0..POOLS).collect::<Vec<_>>());

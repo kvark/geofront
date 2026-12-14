@@ -115,28 +115,7 @@ impl Readouts {
             self.gap = 0.0;
         }
         let text = if destroyed { String::new() } else { text };
-        // A run of the same result (BLOCKED, BLOCKED, ...) is one stamp with a
-        // count, not a queue to sit through.
-        let merged = match self.pops.last_mut() {
-            Some(last) if !destroyed && last.text == text && last.stamps.len() == stamps.len() && last.stamps.iter().zip(&stamps).all(|(x, y)| x.0 == y.0) && last.age < POP_SECS * 0.5 => {
-                last.count += 1;
-                last.age = last.age.min(0.2);
-                true
-            }
-            _ => false,
-        };
-        if !merged {
-            self.pops.push(Pop {
-                world,
-                text,
-                stamps,
-                col,
-                big: crit || core || destroyed,
-                count: 1,
-                delay: 0.38,
-                age: 0.0,
-            });
-        }
+        self.push_pop(world, text, stamps, col, crit || core || destroyed, destroyed);
         let (head, head_col) = if destroyed {
             // The bold world stamp says DESTROYED; the card stays terse.
             ("KILL", RED)
@@ -168,6 +147,30 @@ impl Readouts {
             delay: card_delay.max(0.3),
             age: 0.0,
         });
+    }
+
+    /// Queue one number or stamp. A run of the same result (BLOCKED, BLOCKED,
+    /// ...) is one stamp with a count, not a queue to sit through.
+    fn push_pop(&mut self, world: Vec3, text: String, stamps: Vec<(&'static str, Color32)>, col: Color32, big: bool, destroyed: bool) {
+        let merged = match self.pops.last_mut() {
+            Some(last) if !destroyed && last.text == text && last.stamps.len() == stamps.len() && last.stamps.iter().zip(&stamps).all(|(x, y)| x.0 == y.0) && last.age < POP_SECS * 0.5 => {
+                last.count += 1;
+                last.age = last.age.min(0.2);
+                true
+            }
+            _ => false,
+        };
+        if !merged {
+            self.pops.push(Pop { world, text, stamps, col, big, count: 1, delay: 0.38, age: 0.0 });
+        }
+    }
+
+    /// Review hook (GEOFRONT_STAMP_DEMO): three blocked hits in a row, which
+    /// merge into one 'BLOCKED x3' stamp.
+    pub fn demo_chain(&mut self, world: Vec3) {
+        for _ in 0..3 {
+            self.push_pop(world, "BLOCKED".to_string(), Vec::new(), CYAN, false, false);
+        }
     }
 
     pub fn tick(&mut self, dt: f32) {
@@ -207,20 +210,24 @@ impl Readouts {
         (c.target == unit && c.delay <= 0.0 && c.limb_after < c.limb_before).then_some((c.limb, c.age))
     }
 
-    pub fn show(&self, p: &Painter, view: Rect, s: f32, project: &dyn Fn(Vec3) -> Option<Pos2>, unit: Option<&Mech>, clock: f32) {
+    pub fn show(&self, p: &Painter, view: Rect, s: f32, project: &dyn Fn(Vec3) -> Option<Pos2>, unit: Option<&Mech>, clock: f32, away: bool) {
         if let Some(m) = unit {
             self.diagram(p, view, m, s, clock);
         }
         for pop in self.pops.iter().take(1).filter(|q| q.delay <= 0.0 && self.gap <= 0.0) {
-            self.pop(p, pop, s, project, view);
+            self.pop(p, pop, s, project, view, away);
         }
         if let Some(c) = self.card.as_ref().filter(|c| c.delay <= 0.0) {
             self.card(p, view, c, s);
         }
     }
 
-    fn pop(&self, p: &Painter, pop: &Pop, s: f32, project: &dyn Fn(Vec3) -> Option<Pos2>, view: Rect) {
-        let Some(base) = project(pop.world) else {
+    fn pop(&self, p: &Painter, pop: &Pop, s: f32, project: &dyn Fn(Vec3) -> Option<Pos2>, view: Rect, away: bool) {
+        // A kill under the establishing shot: the plate leaves the cross and
+        // its base, to the top-left corner, a little smaller.
+        let corner = away && pop.stamps.iter().any(|(t, _)| *t == "DESTROYED");
+        let s = if corner { s * 0.8 } else { s };
+        let Some(base) = project(pop.world).or(corner.then(|| view.center())) else {
             return;
         };
         let label = if pop.count > 1 { format!("{} x{}", pop.text, pop.count) } else { pop.text.clone() };
@@ -255,6 +262,9 @@ impl Readouts {
         pos.y = pos.y.clamp(view.min.y + above, bottom.max(view.min.y + above));
         if pos.x - half < magi.max.x && pos.y - above < magi.max.y {
             pos.y = (magi.max.y + above).min(bottom.max(magi.max.y + above));
+        }
+        if corner {
+            pos = Pos2::new(view.min.x + half + 18.0 * s, view.min.y + above + 18.0 * s);
         }
         let col = with_alpha(pop.col, fade);
         // Hard drop shadow, then the number.

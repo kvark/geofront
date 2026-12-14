@@ -1972,9 +1972,10 @@ pub fn combat_rig(
         // Establishing shot: a cut to a high, far vantage above the rooftops
         // looking across at the whole cross (pitch about 15 deg, normal lens),
         // so the city and the units give it scale.
-        if let Some(eye) = skyline::establishing_eye(c, -along, 130.0, 40.0) {
-            let focus = c + Vec3::Y * 11.0;
-            let fov: f32 = 0.5;
+        if let Some(eye) = skyline::establishing_eye(c, -along) {
+            let focus = c + Vec3::Y * 12.0;
+            // Lens chosen so the cross fills about half the frame height.
+            let fov: f32 = (2.0 * (skyline::CROSS_FRAME_H / (eye - focus).length()).atan()).clamp(0.2, 0.7);
             let reach = (fov * 0.5).tan() * view.aspect * (eye - focus).length();
             // Camera-right from the actual vantage (it may look from any side).
             let right = (focus - eye).cross(Vec3::Y).normalize_or_zero();
