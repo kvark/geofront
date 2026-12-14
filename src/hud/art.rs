@@ -60,9 +60,18 @@ fn sd_poly(p: Vec2, pts: &[Vec2]) -> f32 {
     s * d.sqrt()
 }
 
+thread_local! {
+    /// Which horizontal strip (index, count) the next 'Canvas::scaled' covers.
+    /// (0, 1) is the whole image; the web bake draws one strip per frame.
+    static STRIP: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 1)) };
+}
+
 struct Canvas {
     w: usize,
     h: usize,
+    /// Rows [sy0, sy1) of the full 'h' are stored and drawn (a strip).
+    sy0: usize,
+    sy1: usize,
     /// Supersampling: shapes are given in design pixels, the canvas is
     /// 'ss' times larger.
     ss: f32,
@@ -71,20 +80,22 @@ struct Canvas {
 
 impl Canvas {
     fn new(w: usize, h: usize) -> Self {
-        Self { w, h, ss: 1.0, px: vec![[0.0; 4]; w * h] }
+        Self { w, h, sy0: 0, sy1: h, ss: 1.0, px: vec![[0.0; 4]; w * h] }
     }
 
     /// A canvas 'ss' times the design size 'w' x 'h'.
     fn scaled(w: usize, h: usize, ss: f32) -> Self {
         let (w, h) = ((w as f32 * ss) as usize, (h as f32 * ss) as usize);
-        Self { w, h, ss, px: vec![[0.0; 4]; w * h] }
+        let (i, n) = STRIP.with(|s| s.get());
+        let (sy0, sy1) = (h * i / n, h * (i + 1) / n);
+        Self { w, h, sy0, sy1, ss, px: vec![[0.0; 4]; w * (sy1 - sy0)] }
     }
 
     fn blend(&mut self, x: usize, y: usize, c: Rgb, a: f32) {
         if a <= 0.0 {
             return;
         }
-        let d = &mut self.px[y * self.w + x];
+        let d = &mut self.px[(y - self.sy0) * self.w + x];
         let na = a + d[3] * (1.0 - a);
         for k in 0..3 {
             d[k] = (c[k] * a + d[k] * d[3] * (1.0 - a)) / na.max(1e-5);
@@ -97,7 +108,7 @@ impl Canvas {
         // Coarse scan for the bounding box, then the fine pass inside it.
         let (mut x0, mut y0, mut x1, mut y1) = (self.w, self.h, 0, 0);
         let step = 3;
-        for y in (0..self.h + step).step_by(step) {
+        for y in (self.sy0..self.sy1 + step).step_by(step) {
             for x in (0..self.w + step).step_by(step) {
                 if sdf(v(x as f32, y as f32) / self.ss) * self.ss < (ow + 4.0) * self.ss {
                     x0 = x0.min(x.saturating_sub(step));
@@ -107,7 +118,7 @@ impl Canvas {
                 }
             }
         }
-        for y in y0..y1.min(self.h) {
+        for y in y0.max(self.sy0)..y1.min(self.sy1) {
             for x in x0..x1.min(self.w) {
                 let p = v(x as f32 + 0.5, y as f32 + 0.5) / self.ss;
                 let d = sdf(p) * self.ss;
@@ -145,7 +156,7 @@ impl Canvas {
         // Coarse scan for the bounding box first, as in 'shape'.
         let (mut x0, mut y0, mut x1, mut y1) = (self.w, self.h, 0, 0);
         let step = 4;
-        for y in (0..self.h + step).step_by(step) {
+        for y in (self.sy0..self.sy1 + step).step_by(step) {
             for x in (0..self.w + step).step_by(step) {
                 if sdf(v(x as f32, y as f32) / self.ss) < soft + 4.0 {
                     x0 = x0.min(x.saturating_sub(step));
@@ -155,7 +166,7 @@ impl Canvas {
                 }
             }
         }
-        for y in y0..y1.min(self.h) {
+        for y in y0.max(self.sy0)..y1.min(self.sy1) {
             for x in x0..x1.min(self.w) {
                 let d = sdf(v(x as f32 + 0.5, y as f32 + 0.5) / self.ss);
                 if d < soft {
@@ -170,14 +181,14 @@ impl Canvas {
     }
 
     fn image(&self) -> ColorImage {
-        let mut bytes = Vec::with_capacity(self.w * self.h * 4);
+        let mut bytes = Vec::with_capacity(self.w * (self.sy1 - self.sy0) * 4);
         for p in &self.px {
             for k in 0..3 {
                 bytes.push((p[k].clamp(0.0, 1.0) * 255.0) as u8);
             }
             bytes.push((p[3].clamp(0.0, 1.0) * 255.0) as u8);
         }
-        ColorImage::from_rgba_unmultiplied([self.w, self.h], &bytes)
+        ColorImage::from_rgba_unmultiplied([self.w, self.sy1 - self.sy0], &bytes)
     }
 }
 
@@ -743,7 +754,7 @@ fn splinter_closeup(frame: u32) -> ColorImage {
     let whip_pts = move |side: f32| -> Vec<Vec2> {
         (0..15).map(|i| {
             let t = i as f32 / 14.0;
-            v(360.0 + side * t * 380.0, 230.0 + t * 200.0 * side.abs() - 80.0 * t + (t * 6.0 + ph * side).sin() * 60.0 * t)
+            v(360.0 + side * (100.0 + t * 300.0), 252.0 + t * 130.0 + (t * 6.5 + ph * side).sin() * 45.0 * t)
         }).collect()
     };
     let draw_whip = |c: &mut Canvas, side: f32| {
@@ -759,7 +770,7 @@ fn splinter_closeup(frame: u32) -> ColorImage {
         // Segments: each a plated capsule, with a joint ring and a centre line.
         for i in 0..pts.len() - 1 {
             let (a, b) = (pts[i], pts[i + 1]);
-            let r0 = 15.0 * (1.0 - i as f32 / 15.0) + 2.5;
+            let r0 = 18.0 * (1.0 - i as f32 / 15.0) + 3.0;
             let shell = mix([1.0, 0.86, 1.0], [0.85, 0.5, 0.95], i as f32 / 14.0);
             c.painted(&move |p| sd_seg(p, a, b, r0, r0 * 0.9), &move |p| painted_shade(shell, p, (a + b) * 0.5, r0 * 2.0), 2.2, [1.0, 1.0, 1.0], v(-0.6, -0.8), r0 * 0.5);
             ink(c, a + (b - a) * 0.1, a + (b - a) * 0.9, 0.5, mul(shell, 0.55));
@@ -767,8 +778,6 @@ fn splinter_closeup(frame: u32) -> ColorImage {
             ink(c, b + n * r0 * 0.8, b - n * r0 * 0.8, 0.9, [0.35, 0.1, 0.35]);
         }
     };
-    // Back whip behind the body.
-    draw_whip(&mut c, 1.0);
     // Trunk with plate bands, and the chest core in a socket.
     let trunk = vec![v(260.0, 180.0), v(470.0, 170.0), v(440.0, 420.0), v(300.0, 420.0)];
     c.painted(&|p| sd_poly(p, &trunk) - 4.0, &pshade(body, v(360.0, 300.0), 140.0), 7.0, rim, rdir, 18.0);
@@ -813,8 +822,13 @@ fn splinter_closeup(frame: u32) -> ColorImage {
             c.flat(&move |p| sd_circle(p, e, r * 0.38), [0.2, 0.05, 0.05], 0.0);
         }
     }
-    // Front whip sweeping across the near side.
-    draw_whip(&mut c, -1.0);
+    // Both whips come out from the trunk's sides, over the hood's lower
+    // edge, and sweep out and down to the frame corners, so they read.
+    for side in [1.0f32, -1.0] {
+        let base = v(360.0 + side * 100.0, 252.0);
+        c.flat(&move |p| sd_circle(p, base, 17.0), mul(body, 0.45), 3.0);
+        draw_whip(&mut c, side);
+    }
     c.image()
 }
 
@@ -912,7 +926,10 @@ fn angel_splinter() -> ColorImage {
     c.image()
 }
 
-/// The baked textures (built once, on the first battle frame).
+/// Strips per big illustration on the web bake.
+const BAKE_STRIPS: usize = 10;
+
+/// The baked textures (built once, from the first frame after mission load).
 pub struct Art {
     pilots: HashMap<u32, TextureHandle>,
     evas: [TextureHandle; 2],
@@ -921,6 +938,8 @@ pub struct Art {
     /// baked one per frame from the first battle frame.
     big: HashMap<String, TextureHandle>,
     pending: Vec<(String, fn(u32) -> ColorImage, u32)>,
+    /// The web job in progress: its strips so far.
+    strips: Vec<ColorImage>,
     #[cfg(not(target_arch = "wasm32"))]
     baked: Option<std::sync::mpsc::Receiver<(String, ColorImage)>>,
     left: usize,
@@ -964,6 +983,7 @@ impl Art {
             evas: [ctx.load_texture("cutin-eva-0", eva(0), opt), ctx.load_texture("cutin-eva-1", eva(1), opt)],
             big: HashMap::new(),
             pending,
+            strips: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             baked,
             left,
@@ -987,10 +1007,24 @@ impl Art {
                 self.left = self.left.saturating_sub(1);
             }
         }
-        if let Some((name, f, arg)) = self.pending.pop() {
-            let tex = ctx.load_texture(format!("cutin-{name}"), f(arg), TextureOptions::LINEAR);
-            self.big.insert(name, tex);
-            self.left = self.left.saturating_sub(1);
+        // Web: one strip of the current illustration per frame, so no frame
+        // pays for more than 1/BAKE_STRIPS of it.
+        if let Some((name, f, arg)) = self.pending.last().cloned() {
+            let i = self.strips.len();
+            STRIP.with(|s| s.set((i, BAKE_STRIPS)));
+            let part = f(arg);
+            STRIP.with(|s| s.set((0, 1)));
+            self.strips.push(part);
+            if self.strips.len() == BAKE_STRIPS {
+                let w = self.strips[0].size[0];
+                let h = self.strips.iter().map(|p| p.size[1]).sum();
+                let pixels = self.strips.drain(..).flat_map(|p| p.pixels).collect();
+                let img = ColorImage { size: [w, h], source_size: egui::Vec2::new(w as f32, h as f32), pixels };
+                let tex = ctx.load_texture(format!("cutin-{name}"), img, TextureOptions::LINEAR);
+                self.big.insert(name, tex);
+                self.pending.pop();
+                self.left = self.left.saturating_sub(1);
+            }
         }
     }
 
@@ -1047,6 +1081,23 @@ mod tests {
             eprintln!("bake {name}: {:.0} ms", t.elapsed().as_secs_f32() * 1000.0);
         }
         eprintln!("bake total: {:.0} ms", all.elapsed().as_secs_f32() * 1000.0);
+    }
+
+    #[test]
+    fn strips_match_whole() {
+        let whole = mass_closeup();
+        let mut pixels = Vec::new();
+        let mut worst = 0.0f32;
+        for i in 0..BAKE_STRIPS {
+            STRIP.with(|s| s.set((i, BAKE_STRIPS)));
+            let t = std::time::Instant::now();
+            let part = mass_closeup();
+            worst = worst.max(t.elapsed().as_secs_f32() * 1000.0);
+            pixels.extend(part.pixels);
+        }
+        STRIP.with(|s| s.set((0, 1)));
+        eprintln!("mass worst strip: {worst:.0} ms");
+        assert_eq!(pixels, whole.pixels);
     }
 
     #[test]
