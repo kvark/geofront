@@ -57,7 +57,11 @@ impl Phases {
             *e = e.max(p.sync);
         }
         if let Some((_, age)) = &mut self.end {
-            *age += dt;
+            // The result waits for a cut-in or a death cross, so the last
+            // kill's DESTROYED plate gets its moment first.
+            if !busy {
+                *age += dt;
+            }
         } else if mission.is_won() || mission.is_lost() {
             self.end = Some((mission.is_won(), 0.0));
             self.wipe = None;

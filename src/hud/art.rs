@@ -779,18 +779,20 @@ fn mass_closeup() -> ColorImage {
     }
     ink(&mut c, mp(-34.0, 95.0), mp(34.0, 95.0), 0.8, [0.05, 0.03, 0.04]);
     // The core: a glossy red sphere gripped by curved bone talons.
-    let cc = v(168.0, 338.0);
-    c.glow(&move |p| sd_circle(p, cc, 52.0), [1.0, 0.2, 0.15], 0.6, 40.0);
-    c.shape(&move |p| sd_circle(p, cc, 52.0), &move |p| {
-        let k = ((p - (cc + v(-20.0, -22.0))).length() / 76.0).clamp(0.0, 1.0);
+    // Set high enough that the core and its talons clear the title strip
+    // (the strip hides roughly the bottom quarter of this image).
+    let cc = v(190.0, 218.0);
+    c.glow(&move |p| sd_circle(p, cc, 46.0), [1.0, 0.2, 0.15], 0.6, 40.0);
+    c.shape(&move |p| sd_circle(p, cc, 46.0), &move |p| {
+        let k = ((p - (cc + v(-18.0, -20.0))).length() / 68.0).clamp(0.0, 1.0);
         mix([1.0, 0.55, 0.5], [0.4, 0.0, 0.04], k)
     }, 5.0);
-    c.flat(&move |p| sd_ellipse(p, cc + v(-20.0, -24.0), v(17.0, 9.0)), [1.0, 0.95, 0.93], 0.0);
+    c.flat(&move |p| sd_ellipse(p, cc + v(-18.0, -21.0), v(15.0, 8.0)), [1.0, 0.95, 0.93], 0.0);
     for k in 0..5 {
-        let a = -2.7 + k as f32 * 0.78;
+        let a = -3.6 + k as f32 * 0.8;
         let at = |r: f32, da: f32| cc + v((a + da).cos() * r, (a + da).sin() * r);
-        let pts = vec![at(128.0, -0.1), at(100.0, 0.18), at(70.0, 0.42), at(44.0, 0.52)];
-        c.painted(&|p| sd_chain(p, &pts, 17.0, 2.5), &pshade(bone, cc, 110.0), 4.0, rim, rdir, 6.0);
+        let pts = vec![at(110.0, -0.1), at(86.0, 0.18), at(60.0, 0.42), at(38.0, 0.52)];
+        c.painted(&|p| sd_chain(p, &pts, 15.0, 2.5), &pshade(bone, cc, 110.0), 4.0, rim, rdir, 6.0);
         ink(&mut c, pts[0] + (pts[1] - pts[0]) * 0.4, pts[2], 0.7, seam);
     }
     c.image()
