@@ -194,18 +194,30 @@ impl Readouts {
         let rise = 190.0 * t - 330.0 * t * t;
         let fade = (1.0 - (t - 0.8) / (POP_SECS - 0.8)).clamp(0.0, 1.0);
         let size = (if pop.big { 58.0 } else { 46.0 }) * s * scale;
-        // Left of the target: callout tags go up and to the right of the head.
         // Left of the target (callout tags go up and right), but flipped to
-        // the right near the left edge or under the MAGI panel, then clamped
-        // on screen and below the panel.
+        // the right near the left edge or under the MAGI panel. Then clamped
+        // by the measured width of the widest label, below the MAGI panel and
+        // above the bottom HUD strip (sync gauge / unit status).
+        let stamp_sz = |txt: &str| if *txt == *"DESTROYED" { 26.0 * s } else { 19.0 * s };
+        let half = pop
+            .stamps
+            .iter()
+            .map(|(txt, _)| {
+                let g = p.layout_no_wrap(txt.to_string(), FontId::proportional(stamp_sz(txt)), Color32::WHITE);
+                g.size().x * 0.5 + 24.0 * s
+            })
+            .fold(p.layout_no_wrap(pop.text.clone(), FontId::proportional(size), Color32::WHITE).size().x * 0.5, f32::max)
+            + 8.0 * s;
+        let above = size * 1.15 + pop.stamps.len() as f32 * 34.0 * s + 12.0 * s;
         let magi = Rect::from_min_size(view.min, Vec2::new(330.0 * s, 170.0 * s));
         let left = base + Vec2::new(-90.0 * s, -rise * s);
-        let flip = left.x - 100.0 * s < view.min.x || magi.expand(100.0 * s).contains(left);
+        let flip = left.x - half < view.min.x || magi.expand(half).contains(left);
         let mut pos = if flip { base + Vec2::new(90.0 * s, -rise * s) } else { left };
-        pos.x = pos.x.clamp(view.min.x + 100.0 * s, view.max.x - 100.0 * s);
-        pos.y = pos.y.clamp(view.min.y + 60.0 * s, view.max.y - 60.0 * s);
-        if magi.expand(100.0 * s).contains(pos) {
-            pos.y = magi.max.y + 100.0 * s;
+        pos.x = pos.x.clamp(view.min.x + half, (view.max.x - half).max(view.min.x + half));
+        let bottom = view.max.y - 104.0 * s;
+        pos.y = pos.y.clamp(view.min.y + above, bottom.max(view.min.y + above));
+        if pos.x - half < magi.max.x && pos.y - above < magi.max.y {
+            pos.y = (magi.max.y + above).min(bottom.max(magi.max.y + above));
         }
         let col = with_alpha(pop.col, fade);
         // Hard drop shadow, then the number.
@@ -218,10 +230,13 @@ impl Readouts {
                 continue;
             }
             let shake = (t * 70.0).sin() * 3.0 * s * (1.0 - t / 0.35).max(0.0);
-            let sz = 19.0 * s * (1.6 - 0.6 * k);
-            let y = pos.y - size * 1.15 - i as f32 * 30.0 * s;
-            let c = with_alpha(*c, fade);
-            let w = txt.len() as f32 * sz * 0.5 + 22.0 * s;
+            let sz = stamp_sz(txt) * (1.6 - 0.6 * k);
+            let y = pos.y - size * 1.15 - i as f32 * 34.0 * s;
+            // DESTROYED is the lethal beat: solid red plate, white text, full
+            // opacity (the result card shows only a small tag for it).
+            let kill = *txt == "DESTROYED";
+            let c = if kill { Color32::WHITE } else { with_alpha(*c, fade) };
+            let w = p.layout_no_wrap(txt.to_string(), FontId::proportional(sz), Color32::WHITE).size().x + 22.0 * s;
             let r = Rect::from_center_size(Pos2::new(pos.x + shake, y), Vec2::new(w, sz * 1.3));
             let skew = 6.0 * s;
             p.add(Shape::convex_polygon(
@@ -231,8 +246,8 @@ impl Readouts {
                     Pos2::new(r.max.x - skew, r.max.y),
                     Pos2::new(r.min.x - skew, r.max.y),
                 ],
-                with_alpha(Color32::BLACK, fade * 0.88),
-                st(1.6, c),
+                if kill { RED } else { with_alpha(Color32::BLACK, fade * 0.88) },
+                st(if kill { 2.4 } else { 1.6 }, c),
             ));
             slanted(p, r.center(), txt, sz, c, Align2::CENTER_CENTER);
         }

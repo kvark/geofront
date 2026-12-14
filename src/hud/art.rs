@@ -113,6 +113,37 @@ impl Canvas {
         }
     }
 
+    /// Painted fill: 'paint', plus a rim light of 'rim' on edges facing
+    /// 'dir' (within 'rw' px of the contour), with an 'ow' ink contour.
+    fn painted(&mut self, sdf: &dyn Fn(Vec2) -> f32, paint: &dyn Fn(Vec2) -> Rgb, ow: f32, rim: Rgb, dir: Vec2, rw: f32) {
+        let dir = dir.normalize();
+        self.shape(
+            &|p| sdf(p),
+            &|p| {
+                let d = sdf(p);
+                let e = 1.0;
+                let g = Vec2::new(sdf(p + Vec2::X * e) - sdf(p - Vec2::X * e), sdf(p + Vec2::Y * e) - sdf(p - Vec2::Y * e)).normalize_or_zero();
+                let edge = (1.0 + d / rw).clamp(0.0, 1.0);
+                let k = (g.dot(dir)).max(0.0) * edge;
+                mix(paint(p), rim, k * 0.85)
+            },
+            ow,
+        );
+    }
+
+    /// Translucent soft glow: coverage fades over 'soft' px, times 'a'.
+    fn glow(&mut self, sdf: &dyn Fn(Vec2) -> f32, col: Rgb, a: f32, soft: f32) {
+        let (w, h) = (self.w, self.h);
+        for y in 0..h {
+            for x in 0..w {
+                let d = sdf(v(x as f32 + 0.5, y as f32 + 0.5));
+                if d < soft {
+                    self.blend(x, y, col, (1.0 - d.max(0.0) / soft) * a);
+                }
+            }
+        }
+    }
+
     fn flat(&mut self, sdf: &dyn Fn(Vec2) -> f32, c: Rgb, ow: f32) {
         self.shape(sdf, &|_| c, ow);
     }
@@ -303,6 +334,91 @@ fn eva(variant: u32) -> ColorImage {
     c.image()
 }
 
+/// Full-frame Eva close-up for the attack beat: the head tilted at a
+/// dramatic angle with the horn running off the top, a shoulder pylon in
+/// the lower left, painted with gradients, cel shadow layers, a cyan-white
+/// rim light, specular streaks, a heavy outer contour and thin inner lines.
+fn eva_closeup(variant: u32) -> ColorImage {
+    let (w, h) = (640usize, 400usize);
+    let mut c = Canvas::new(w, h);
+    let unit00 = variant % 2 == 1;
+    let (armor, accent, eye) = if unit00 {
+        ([0.88, 0.9, 0.95], [0.98, 0.62, 0.15], [1.0, 0.5, 0.15])
+    } else {
+        ([0.46, 0.28, 0.68], [0.45, 0.9, 0.3], [1.0, 0.96, 0.5])
+    };
+    let trim = if unit00 { [0.2, 0.36, 0.8] } else { [0.3, 0.16, 0.46] };
+    let rim = [0.75, 0.95, 1.0];
+    // Design space = the 260x230 bust; scale 3.1, tilted, head right of centre.
+    let k = 3.1f32;
+    let ang = -0.3f32;
+    let (sn, cs) = ang.sin_cos();
+    let o = v(400.0, 235.0);
+    let d0 = v(130.0, 100.0);
+    let to = move |p: Vec2| {
+        let q = (p - o) / k;
+        v(q.x * cs + q.y * sn, -q.x * sn + q.y * cs) + d0
+    };
+    let light = v(-0.7, -0.7); // key light from the upper left
+    let rdir = v(0.8, 0.3); // rim from the right
+    let shade = |base: Rgb, p: Vec2, c0: Vec2| {
+        // Gradient + two cel shadow layers + a soft specular spot.
+        let q = to(p);
+        let t = ((q - c0).dot(-light.normalize()) / 40.0).clamp(-1.0, 1.0);
+        let grad = mix(mul(base, 1.18), mul(base, 0.72), t * 0.5 + 0.5);
+        let s1 = if t > 0.15 { mul(grad, 0.78) } else { grad };
+        let s2 = if t > 0.6 { mul(s1, 0.8) } else { s1 };
+        let spec = (1.0 - ((q - (c0 + light * 22.0)).length() / 9.0)).clamp(0.0, 1.0);
+        mix(s2, [1.0, 1.0, 1.0], spec * 0.55)
+    };
+    // Backdrop is left clear: the cut-in draws speed lines behind.
+    // Shoulder pylon (lower left, big).
+    let px = 130.0 - 84.0;
+    let pyl = move |q: Vec2| sd_poly(q, &[v(px - 38.0, 150.0), v(px + 38.0, 150.0), v(px + 34.0, 260.0), v(px - 34.0, 260.0)]).min(sd_ellipse(q, v(px, 152.0), v(38.0, 22.0)));
+    c.painted(&|p| pyl(to(p)) * k, &|p| shade(armor, p, v(px, 180.0)), 6.0, rim, rdir, 10.0);
+    let band = vec![v(px - 36.0, 176.0), v(px + 36.0, 176.0), v(px + 35.0, 190.0), v(px - 35.0, 190.0)];
+    c.flat(&|p| sd_poly(to(p), &band) * k, if unit00 { trim } else { accent }, 2.0);
+    // Neck.
+    c.painted(&|p| sd_seg(to(p), v(130.0, 150.0), v(130.0, 260.0), 15.0, 24.0) * k, &|p| shade(trim, p, v(130.0, 190.0)), 6.0, rim, rdir, 8.0);
+    for i in 0..4 {
+        let y = 172.0 + i as f32 * 16.0;
+        c.flat(&|p| sd_seg(to(p), v(116.0, y), v(144.0, y), 0.6, 0.6) * k, mul(trim, 0.35), 0.0);
+    }
+    // Fins.
+    for sx in [-1.0f32, 1.0] {
+        let fin = vec![v(130.0 + sx * 20.0, 60.0), v(130.0 + sx * 50.0, 34.0), v(130.0 + sx * 26.0, 94.0)];
+        c.painted(&|p| sd_poly(to(p), &fin) * k, &|p| shade(mul(armor, 0.85), p, v(130.0 + sx * 30.0, 60.0)), 4.5, rim, rdir, 6.0);
+    }
+    // Head.
+    let head = vec![v(119.0, 44.0), v(141.0, 44.0), v(152.0, 78.0), v(150.0, 112.0), v(141.0, 148.0), v(135.0, 172.0), v(125.0, 172.0), v(119.0, 148.0), v(110.0, 112.0), v(108.0, 78.0)];
+    c.painted(&|p| (sd_poly(to(p), &head) - 2.0) * k, &|p| shade(armor, p, v(130.0, 100.0)), 7.0, rim, rdir, 14.0);
+    // Interior panel lines (thin).
+    c.flat(&|p| sd_seg(to(p), v(112.0, 110.0), v(148.0, 110.0), 0.45, 0.45) * k, INK, 0.0);
+    for sx in [-1.0f32, 1.0] {
+        c.flat(&|p| sd_seg(to(p), v(130.0 + sx * 17.0, 114.0), v(130.0 + sx * 6.0, 162.0), 2.2, 1.4) * k, accent, 0.0);
+        c.flat(&|p| sd_seg(to(p), v(130.0 + sx * 21.0, 70.0), v(130.0 + sx * 12.0, 46.0), 0.4, 0.4) * k, INK, 0.0);
+    }
+    c.flat(&|p| sd_seg(to(p), v(122.0, 142.0), v(138.0, 142.0), 0.7, 0.7) * k, INK, 0.0);
+    // Recessed visor with glowing eyes and bloom.
+    let visor = vec![v(112.0, 78.0), v(148.0, 78.0), v(145.0, 100.0), v(115.0, 100.0)];
+    c.flat(&|p| (sd_poly(to(p), &visor) - 1.5) * k, mul(armor, 0.32), 0.0);
+    c.flat(&|p| (sd_poly(to(p), &visor) + 1.0) * k, [0.04, 0.03, 0.06], 0.0);
+    let eyes: Vec<(Vec2, Vec2)> = if unit00 { vec![(v(130.0, 89.0), v(8.0, 8.0))] } else { vec![(v(121.0, 90.0), v(5.5, 3.4)), (v(139.0, 90.0), v(5.5, 3.4))] };
+    for (e, r) in eyes {
+        c.glow(&move |p| sd_ellipse(to(p), e, r) * k, eye, 0.5, 26.0);
+        c.flat(&move |p| sd_ellipse(to(p), e, r) * k, eye, 0.0);
+        c.flat(&move |p| sd_ellipse(to(p), e, r * 0.45) * k, [1.0, 1.0, 1.0], 0.0);
+    }
+    if !unit00 {
+        // The single long horn, sweeping off the top of the frame.
+        let horn = vec![v(124.0, 58.0), v(128.5, -40.0), v(132.5, -40.0), v(137.0, 58.0)];
+        c.painted(&|p| sd_poly(to(p), &horn) * k, &|p| shade(mul(armor, 1.1), p, v(131.0, 10.0)), 6.0, rim, rdir, 9.0);
+        c.flat(&|p| sd_seg(to(p), v(131.5, 50.0), v(130.6, -30.0), 0.5, 0.3) * k, mul(armor, 0.55), 0.0);
+        c.painted(&|p| sd_ellipse(to(p), v(130.5, 58.0), v(10.0, 5.0)) * k, &|p| shade(mul(armor, 0.8), p, v(130.0, 58.0)), 4.0, rim, rdir, 4.0);
+    }
+    c.image()
+}
+
 /// Sachiel-style Angel (Mass): dark body, white bird-skull mask with black
 /// sockets, bony shoulder plates, ribs, a glossy red core.
 fn angel_mass() -> ColorImage {
@@ -401,6 +517,7 @@ fn angel_splinter() -> ColorImage {
 pub struct Art {
     pilots: HashMap<u32, TextureHandle>,
     evas: [TextureHandle; 2],
+    closeups: [TextureHandle; 2],
     mass: TextureHandle,
     splinter: TextureHandle,
 }
@@ -412,6 +529,7 @@ impl Art {
         Self {
             pilots,
             evas: [ctx.load_texture("cutin-eva-0", eva(0), opt), ctx.load_texture("cutin-eva-1", eva(1), opt)],
+            closeups: [ctx.load_texture("cutin-eva-close-0", eva_closeup(0), opt), ctx.load_texture("cutin-eva-close-1", eva_closeup(1), opt)],
             mass: ctx.load_texture("cutin-mass", angel_mass(), opt),
             splinter: ctx.load_texture("cutin-splinter", angel_splinter(), opt),
         }
@@ -419,6 +537,11 @@ impl Art {
 
     pub fn pilot(&self, id: u32) -> Option<&TextureHandle> {
         self.pilots.get(&id)
+    }
+
+    /// Full-frame close-up of the Eva for the attack beat.
+    pub fn closeup(&self, mech_id: u32) -> &TextureHandle {
+        &self.closeups[(mech_id % 2) as usize]
     }
 
     pub fn eva(&self, mech_id: u32) -> &TextureHandle {
@@ -441,7 +564,7 @@ mod tests {
     /// GEOFRONT_ART_DUMP=<dir> also writes them as PAM files for review.
     #[test]
     fn illustrations_bake() {
-        let imgs = [("pilot0", pilot(0)), ("pilot1", pilot(1)), ("eva0", eva(0)), ("eva1", eva(1)), ("mass", angel_mass()), ("splinter", angel_splinter())];
+        let imgs = [("pilot0", pilot(0)), ("pilot1", pilot(1)), ("eva0", eva(0)), ("eva1", eva(1)), ("close0", eva_closeup(0)), ("close1", eva_closeup(1)), ("mass", angel_mass()), ("splinter", angel_splinter())];
         for (name, img) in &imgs {
             let n = img.pixels.len();
             let solid = img.pixels.iter().filter(|p| p.a() > 200).count();
