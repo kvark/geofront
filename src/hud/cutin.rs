@@ -10,12 +10,12 @@ use crate::units::{AlienKind, LimbKind};
 use egui::{epaint, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Vec2};
 
 /// Length of a cut-in; the attack window is never shorter than ~1 s.
-const PLAYER_SECS: f32 = 1.05;
-const ANGEL_SECS: f32 = 0.85;
+const PLAYER_SECS: f32 = 0.85;
+const ANGEL_SECS: f32 = 0.7;
 /// Cut-in on a killing blow (before the cross rises).
 const LETHAL_SECS: f32 = 0.5;
 /// Slide in / out time.
-const SLIDE: f32 = 0.16;
+const SLIDE: f32 = 0.1;
 
 struct Card {
     angel: Option<AlienKind>,
@@ -24,6 +24,7 @@ struct Card {
     line: String,
     pilot: String,
     pilot_id: u32,
+    mech_id: u32,
 }
 
 pub struct CutIn {
@@ -57,6 +58,7 @@ impl CutIn {
                 },
                 pilot: String::new(),
                 pilot_id: 0,
+                mech_id: a.id,
             },
             None => {
                 let dist = Grid::manhattan(a.position, t.position);
@@ -85,6 +87,7 @@ impl CutIn {
                     line: format!("{name}: \"{}!\"", title_case(title)),
                     pilot: name,
                     pilot_id: a.pilot_id.unwrap_or(0),
+                    mech_id: a.id,
                 }
             }
         };
@@ -126,7 +129,7 @@ impl CutIn {
         }
     }
 
-    pub fn show(&self, p: &Painter, view: Rect, s: f32) {
+    pub fn show(&self, p: &Painter, view: Rect, s: f32, art: Option<&super::art::Art>) {
         let Some(card) = &self.card else {
             return;
         };
@@ -137,7 +140,8 @@ impl CutIn {
         let ease = |x: f32| 1.0 - (1.0 - x) * (1.0 - x) * (1.0 - x);
         let side = if angel { -1.0 } else { 1.0 };
         let shift = side * view.width() * ((1.0 - ease(u_in)) - ease(u_out) * 1.0);
-        let h = (view.height() * 0.3).clamp(120.0, 260.0);
+        // A thin band, so the units stay visible; the art pops out of it.
+        let h = (view.height() * 0.2).clamp(90.0, 170.0);
         let cy = view.min.y + view.height() * 0.58;
         let slope = h * 0.28;
         let (x0, x1) = (view.min.x - 40.0 + shift, view.max.x + 40.0 + shift);
@@ -198,15 +202,40 @@ impl CutIn {
         let pw = ph * 0.82;
         let px = if angel { view.max.x - pw - 24.0 * s } else { view.min.x + 24.0 * s } + shift * 1.15;
         let pr = Rect::from_min_size(Pos2::new(px, cy - ph * 0.5 - slope * side * 0.0 + (if angel { -1.0 } else { 1.0 }) * slope * 0.55), Vec2::new(pw, ph));
-        match card.angel {
-            Some(kind) => angel_silhouette(p, pr, kind, self.clock, s),
-            None => pilot_portrait(p, pr, card.pilot_id, &card.pilot, self.clock, s),
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        let mut pr = pr;
+        match (card.angel, art) {
+            (Some(kind), Some(art)) => {
+                // Angel illustration on the right, rising out of the band.
+                let ih = h * 1.55;
+                let r = Rect::from_min_size(Pos2::new(view.max.x - ih * 0.92 - 10.0 * s + shift * 1.15, cy + h * 0.5 - slope * 0.7 - ih), Vec2::new(ih * 240.0 / 260.0, ih));
+                p.image(art.angel(kind).id(), r, uv, Color32::WHITE);
+                pr = r;
+            }
+            (None, Some(art)) => {
+                // Eva head and shoulders behind the right end, then the pilot
+                // bust on the left, both rising out of the band.
+                let eh = h * 1.3;
+                let er = Rect::from_min_size(Pos2::new(view.max.x - eh * 1.13 + shift * 0.7, cy + h * 0.5 - slope * 0.75 - eh), Vec2::new(eh * 260.0 / 230.0, eh));
+                p.image(art.eva(card.mech_id).id(), er, uv, Color32::WHITE);
+                if let Some(t) = art.pilot(card.pilot_id) {
+                    let ih = h * 1.5;
+                    let r = Rect::from_min_size(Pos2::new(view.min.x + 14.0 * s + shift * 1.15, cy + h * 0.5 + slope * 0.7 - ih), Vec2::new(ih * 200.0 / 240.0, ih));
+                    p.image(t.id(), r, uv, Color32::WHITE);
+                    p.line_segment([Pos2::new(r.min.x, r.max.y), Pos2::new(r.max.x, r.max.y - 2.0 * slope * r.width() / (x1 - x0))], st(3.0 * s, accent));
+                    pr = r;
+                } else {
+                    pilot_portrait(p, pr, card.pilot_id, &card.pilot, self.clock, s);
+                }
+            }
+            (Some(kind), None) => angel_silhouette(p, pr, kind, self.clock, s),
+            (None, None) => pilot_portrait(p, pr, card.pilot_id, &card.pilot, self.clock, s),
         }
 
         // Attack name: big, condensed, slanted, with a hard drop shadow.
         let tx = if angel { view.min.x + 30.0 * s } else { pr.max.x + 18.0 * s } + shift * 0.85;
-        let ty = cy - h * 0.2 + if angel { -0.0 } else { 0.0 };
-        let size = (h * 0.34).clamp(34.0, 84.0);
+        let ty = cy - h * 0.4;
+        let size = (h * 0.42).clamp(30.0, 64.0);
         slanted(p, Pos2::new(tx + 4.0 * s, ty + 4.0 * s), &card.title, size, Color32::from_rgb(0, 0, 0), Align2::LEFT_TOP);
         let tr = slanted(p, Pos2::new(tx, ty), &card.title, size, Color32::WHITE, Align2::LEFT_TOP);
         slanted(p, Pos2::new(tx, ty), &card.title, size, with_alpha(if angel { RED } else { AMBER }, 0.35), Align2::LEFT_TOP);
@@ -218,7 +247,7 @@ impl CutIn {
             accent,
         );
         // SRW-style dialogue strip.
-        let dl = Rect::from_min_size(Pos2::new(tr.min.x, tr.max.y + 20.0 * s), Vec2::new((tr.width() + 40.0 * s).max(220.0 * s), 22.0 * s));
+        let dl = Rect::from_min_size(Pos2::new(tr.min.x, tr.max.y + 17.0 * s), Vec2::new((tr.width() + 40.0 * s).max(220.0 * s), 22.0 * s));
         p.rect_filled(dl, 0.0, Color32::from_rgba_premultiplied(0, 0, 0, 170));
         p.rect_stroke(dl, 0.0, st(1.0, with_alpha(accent, 0.8)), egui::StrokeKind::Inside);
         p.text(dl.left_center() + Vec2::new(8.0 * s, 0.0), Align2::LEFT_CENTER, &card.line, FontId::proportional(13.0 * s), Color32::WHITE);

@@ -6,6 +6,7 @@
 //! - a NERV-style sync-ratio gauge,
 //! - world-space callout tags over units and Angels.
 
+mod art;
 mod cutin;
 mod draw;
 mod readout;
@@ -44,6 +45,8 @@ pub struct Magi {
     /// keeps that banner up, =off hides them.
     forced: Option<Banner>,
     cutin: cutin::CutIn,
+    /// Cut-in illustrations, baked on the first battle frame.
+    art: Option<art::Art>,
     readouts: readout::Readouts,
 }
 
@@ -72,6 +75,7 @@ impl Magi {
             camera: None,
             forced,
             cutin: cutin::CutIn::new(),
+            art: None,
             readouts: readout::Readouts::default(),
         }
     }
@@ -183,6 +187,9 @@ impl Magi {
         if view_rect.width() < 120.0 || view_rect.height() < 120.0 {
             return;
         }
+        if self.art.is_none() {
+            self.art = Some(art::Art::bake(ctx, mission.pilots.iter().map(|p| p.id)));
+        }
         let painter = ctx
             .layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("magi-overlay")))
             .with_clip_rect(view_rect);
@@ -223,7 +230,7 @@ impl Magi {
         if let Some((b, left, age)) = banner.filter(|(b, _, _)| *b != Banner::Off) {
             self.banner(painter, view_rect, b, left, age, angels, s);
         }
-        self.cutin.show(painter, view_rect, s);
+        self.cutin.show(painter, view_rect, s, self.art.as_ref());
         let unit = mission.mech(player);
         let project = |w: Vec3| self.project(screen, w);
         self.readouts.show(painter, view_rect, s, &project, unit, self.clock);

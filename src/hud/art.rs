@@ -1,0 +1,450 @@
+//! Cut-in illustrations, painted procedurally at startup by a tiny CPU
+//! rasteriser (signed-distance shapes, anti-aliased, ink outlines and
+//! two-tone cel shading) and uploaded once as egui textures. No image
+//! assets: anime pilot busts per pilot, Eva head-and-shoulders, and the two
+//! Angels (Sachiel-style Mass, Shamshel-style Splinter).
+
+use crate::characters::portrait_rgb;
+use crate::units::AlienKind;
+use egui::{ColorImage, TextureHandle, TextureOptions};
+use glam::Vec2;
+use std::collections::HashMap;
+
+type Rgb = [f32; 3];
+const INK: Rgb = [0.07, 0.05, 0.09];
+
+fn rgb(c: [u8; 3]) -> Rgb {
+    [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0]
+}
+fn mul(c: Rgb, k: f32) -> Rgb {
+    [c[0] * k, c[1] * k, c[2] * k]
+}
+fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+fn v(x: f32, y: f32) -> Vec2 {
+    Vec2::new(x, y)
+}
+
+// --- signed distances (pixels; negative inside) ---
+fn sd_circle(p: Vec2, c: Vec2, r: f32) -> f32 {
+    (p - c).length() - r
+}
+fn sd_ellipse(p: Vec2, c: Vec2, r: Vec2) -> f32 {
+    (((p - c) / r).length() - 1.0) * r.min_element()
+}
+fn sd_seg(p: Vec2, a: Vec2, b: Vec2, ra: f32, rb: f32) -> f32 {
+    let pa = p - a;
+    let ba = b - a;
+    let h = (pa.dot(ba) / ba.dot(ba)).clamp(0.0, 1.0);
+    (pa - ba * h).length() - (ra + (rb - ra) * h)
+}
+fn sd_poly(p: Vec2, pts: &[Vec2]) -> f32 {
+    let n = pts.len();
+    let mut d = (p - pts[0]).length_squared();
+    let mut s = 1.0;
+    let mut j = n - 1;
+    for i in 0..n {
+        let e = pts[j] - pts[i];
+        let w = p - pts[i];
+        let b = w - e * (w.dot(e) / e.dot(e)).clamp(0.0, 1.0);
+        d = d.min(b.dot(b));
+        let c1 = p.y >= pts[i].y;
+        let c2 = p.y < pts[j].y;
+        let c3 = e.x * w.y > e.y * w.x;
+        if (c1 && c2 && c3) || (!c1 && !c2 && !c3) {
+            s = -s;
+        }
+        j = i;
+    }
+    s * d.sqrt()
+}
+
+struct Canvas {
+    w: usize,
+    h: usize,
+    px: Vec<[f32; 4]>,
+}
+
+impl Canvas {
+    fn new(w: usize, h: usize) -> Self {
+        Self { w, h, px: vec![[0.0; 4]; w * h] }
+    }
+
+    fn blend(&mut self, x: usize, y: usize, c: Rgb, a: f32) {
+        if a <= 0.0 {
+            return;
+        }
+        let d = &mut self.px[y * self.w + x];
+        let na = a + d[3] * (1.0 - a);
+        for k in 0..3 {
+            d[k] = (c[k] * a + d[k] * d[3] * (1.0 - a)) / na.max(1e-5);
+        }
+        d[3] = na;
+    }
+
+    /// Fill 'sdf' with 'paint', with an ink outline 'ow' pixels wide.
+    fn shape(&mut self, sdf: &dyn Fn(Vec2) -> f32, paint: &dyn Fn(Vec2) -> Rgb, ow: f32) {
+        // Coarse scan for the bounding box, then the fine pass inside it.
+        let (mut x0, mut y0, mut x1, mut y1) = (self.w, self.h, 0, 0);
+        let step = 3;
+        for y in (0..self.h + step).step_by(step) {
+            for x in (0..self.w + step).step_by(step) {
+                if sdf(v(x as f32, y as f32)) < ow + 4.0 {
+                    x0 = x0.min(x.saturating_sub(step));
+                    y0 = y0.min(y.saturating_sub(step));
+                    x1 = x1.max(x + step);
+                    y1 = y1.max(y + step);
+                }
+            }
+        }
+        for y in y0..y1.min(self.h) {
+            for x in x0..x1.min(self.w) {
+                let p = v(x as f32 + 0.5, y as f32 + 0.5);
+                let d = sdf(p);
+                if ow > 0.0 {
+                    self.blend(x, y, INK, (0.5 - (d - ow)).clamp(0.0, 1.0));
+                }
+                let cov = (0.5 - d).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    self.blend(x, y, paint(p), cov);
+                }
+            }
+        }
+    }
+
+    fn flat(&mut self, sdf: &dyn Fn(Vec2) -> f32, c: Rgb, ow: f32) {
+        self.shape(sdf, &|_| c, ow);
+    }
+
+    fn image(&self) -> ColorImage {
+        let mut bytes = Vec::with_capacity(self.w * self.h * 4);
+        for p in &self.px {
+            for k in 0..3 {
+                bytes.push((p[k].clamp(0.0, 1.0) * 255.0) as u8);
+            }
+            bytes.push((p[3].clamp(0.0, 1.0) * 255.0) as u8);
+        }
+        ColorImage::from_rgba_unmultiplied([self.w, self.h], &bytes)
+    }
+}
+
+/// Two-tone cel shade: lit 'base' toward the upper left, 'shade' beyond a
+/// soft terminator along 'dir' through 'c'.
+fn cel(p: Vec2, c: Vec2, dir: Vec2, base: Rgb, shade: Rgb) -> Rgb {
+    let t = ((p - c).dot(dir.normalize()) / 1.5).clamp(-0.5, 0.5) + 0.5;
+    mix(base, shade, t)
+}
+
+fn hair_rgb(id: u32) -> Rgb {
+    rgb(match id % 6 {
+        0 => [38, 44, 70],    // blue-black
+        1 => [196, 64, 54],   // red
+        2 => [150, 196, 230], // pale blue
+        3 => [230, 196, 110], // blonde
+        4 => [70, 40, 50],    // auburn-dark
+        _ => [120, 90, 160],  // violet
+    })
+}
+
+fn eye_rgb(id: u32) -> Rgb {
+    rgb(match id % 6 {
+        0 => [60, 140, 230],
+        1 => [230, 120, 60],
+        2 => [200, 40, 60],
+        3 => [80, 180, 120],
+        4 => [150, 90, 220],
+        _ => [220, 180, 60],
+    })
+}
+
+/// Anime pilot bust: plugsuit with chest plate and collar, neck, cel-shaded
+/// face, back hair + spiky bangs, big eyes, A10 clips.
+fn pilot(id: u32) -> ColorImage {
+    let (w, h) = (200usize, 240usize);
+    let mut c = Canvas::new(w, h);
+    let suit = rgb(portrait_rgb(id));
+    let hair = hair_rgb(id);
+    let skin = [1.0, 0.86, 0.76];
+    let skin_sh = [0.93, 0.7, 0.62];
+    let light = v(1.0, 0.4);
+    // Back hair (behind the head), a little longer on one pilot in two.
+    let long = if id % 2 == 1 { 40.0 } else { 0.0 };
+    let back = vec![v(52.0, 70.0), v(100.0, 26.0), v(150.0, 70.0), v(158.0, 132.0 + long), v(136.0, 150.0 + long), v(64.0, 150.0 + long), v(42.0, 132.0 + long)];
+    c.shape(&|p| sd_poly(p, &back), &|p| cel(p, v(100.0, 90.0), light, hair, mul(hair, 0.62)), 2.5);
+    // Plugsuit shoulders and chest.
+    let body = vec![v(8.0, 240.0), v(22.0, 196.0), v(62.0, 172.0), v(138.0, 172.0), v(178.0, 196.0), v(192.0, 240.0)];
+    c.shape(&|p| sd_poly(p, &body), &|p| cel(p, v(100.0, 200.0), light, suit, mul(suit, 0.66)), 2.5);
+    // White chest plate + collar ring + shoulder pads.
+    let plate = vec![v(70.0, 180.0), v(130.0, 180.0), v(122.0, 236.0), v(78.0, 236.0)];
+    c.shape(&|p| sd_poly(p, &plate), &|p| cel(p, v(100.0, 205.0), light, [0.96, 0.96, 0.98], [0.72, 0.74, 0.82]), 2.0);
+    c.flat(&|p| sd_circle(p, v(100.0, 214.0), 8.0), [0.9, 0.2, 0.18], 1.5);
+    for sx in [-1.0f32, 1.0] {
+        let pad = vec![v(100.0 + sx * 60.0, 174.0), v(100.0 + sx * 92.0, 194.0), v(100.0 + sx * 86.0, 222.0), v(100.0 + sx * 56.0, 196.0)];
+        c.shape(&|p| sd_poly(p, &pad), &|p| cel(p, v(100.0 + sx * 72.0, 196.0), light, mul(suit, 1.15), mul(suit, 0.7)), 2.0);
+    }
+    // Neck with collar.
+    c.shape(&|p| sd_seg(p, v(100.0, 140.0), v(100.0, 176.0), 15.0, 17.0), &|p| cel(p, v(100.0, 160.0), light, skin, skin_sh), 2.0);
+    c.flat(&|p| sd_seg(p, v(80.0, 176.0), v(120.0, 176.0), 6.0, 6.0), mul(suit, 0.5), 1.5);
+    // Face: rounded top + pointed anime chin.
+    let face = move |p: Vec2| {
+        let top = sd_circle(p, v(100.0, 92.0), 46.0);
+        let chin = sd_poly(p, &[v(56.0, 98.0), v(144.0, 98.0), v(124.0, 140.0), v(100.0, 152.0), v(76.0, 140.0)]);
+        top.min(chin)
+    };
+    c.shape(&face, &|p| cel(p, v(116.0, 100.0), light, skin, skin_sh), 2.5);
+    // Ears.
+    for sx in [-1.0f32, 1.0] {
+        c.shape(&|p| sd_ellipse(p, v(100.0 + sx * 47.0, 104.0), v(7.0, 12.0)), &|_| skin_sh, 2.0);
+    }
+    // Eyes.
+    let iris = eye_rgb(id);
+    for sx in [-1.0f32, 1.0] {
+        let e = v(100.0 + sx * 21.0, 106.0);
+        let white = move |p: Vec2| sd_ellipse(p, e, v(13.0, 11.0));
+        c.flat(&white, [0.99, 0.99, 1.0], 0.0);
+        let ir = move |p: Vec2| sd_ellipse(p, e + v(-sx * 1.0, 1.5), v(8.5, 10.5)).max(white(p));
+        c.shape(&ir, &|p| mix(mul(iris, 0.55), mul(iris, 1.25), ((p.y - e.y + 8.0) / 18.0).clamp(0.0, 1.0)), 0.0);
+        c.flat(&move |p| sd_ellipse(p, e + v(-sx * 1.0, 2.0), v(4.0, 5.5)).max(white(p)), [0.05, 0.04, 0.08], 0.0);
+        c.flat(&move |p| sd_circle(p, e + v(-4.0, -3.5), 3.0), [1.0, 1.0, 1.0], 0.0);
+        c.flat(&move |p| sd_circle(p, e + v(3.5, 4.0), 1.5), [1.0, 1.0, 1.0], 0.0);
+        // Upper lash line (thick, flicked out) and brow.
+        let lash = vec![e + v(-15.0 * sx, 2.0), e + v(-12.0 * sx, -9.0), e + v(2.0 * sx, -13.0), e + v(16.0 * sx, -8.0), e + v(19.0 * sx, -12.0), e + v(14.0 * sx, -4.0), e + v(1.0 * sx, -9.5), e + v(-11.0 * sx, -6.0)];
+        c.flat(&|p| sd_poly(p, &lash), INK, 0.0);
+        c.flat(&|p| sd_seg(p, e + v(-13.0 * sx, -20.0), e + v(12.0 * sx, -24.0 + 3.0 * sx), 2.6, 1.6), mul(hair, 0.5), 0.0);
+    }
+    // Nose and mouth.
+    c.flat(&|p| sd_seg(p, v(103.0, 120.0), v(100.0, 126.0), 1.1, 1.1), [0.7, 0.45, 0.42], 0.0);
+    c.flat(&|p| sd_seg(p, v(92.0, 138.0), v(108.0, 136.0), 1.4, 1.2), [0.55, 0.25, 0.25], 0.0);
+    // Front bangs: spiky locks over the forehead.
+    let bangs = vec![
+        v(50.0, 96.0), v(54.0, 62.0), v(76.0, 40.0), v(104.0, 34.0), v(132.0, 42.0), v(150.0, 64.0), v(152.0, 100.0),
+        v(140.0, 76.0), v(132.0, 96.0), v(122.0, 70.0), v(112.0, 92.0), v(100.0, 66.0), v(88.0, 94.0), v(80.0, 70.0), v(68.0, 98.0), v(62.0, 78.0),
+    ];
+    c.shape(&|p| sd_poly(p, &bangs), &|p| {
+        let base = cel(p, v(104.0, 60.0), light, hair, mul(hair, 0.62));
+        // Glossy highlight band across the crown.
+        let hl = ((p - v(96.0, 52.0)).length() - 30.0).abs() < 3.0 && p.y < 60.0;
+        if hl { mix(base, [1.0, 1.0, 1.0], 0.45) } else { base }
+    }, 2.5);
+    // A10 neural clips.
+    for sx in [-1.0f32, 1.0] {
+        let cl = vec![v(100.0 + sx * 40.0, 56.0), v(100.0 + sx * 56.0, 62.0), v(100.0 + sx * 52.0, 74.0), v(100.0 + sx * 38.0, 68.0)];
+        c.shape(&|p| sd_poly(p, &cl), &|_| [0.85, 0.12, 0.12], 1.8);
+    }
+    c.image()
+}
+
+/// Eva head and shoulders: horned helmet, glowing eye slits, jaw guard,
+/// shoulder pylons. Purple/green (Unit-01 style) or blue/orange.
+fn eva(variant: u32) -> ColorImage {
+    let (w, h) = (260usize, 230usize);
+    let mut c = Canvas::new(w, h);
+    let (armor, accent, eye) = if variant % 2 == 0 {
+        ([0.42, 0.26, 0.62], [0.45, 0.85, 0.3], [0.7, 1.0, 0.45])
+    } else {
+        ([0.25, 0.42, 0.78], [0.98, 0.62, 0.15], [1.0, 0.85, 0.4])
+    };
+    let light = v(1.0, 0.5);
+    let sh = mul(armor, 0.58);
+    // Shoulder pylons.
+    for sx in [-1.0f32, 1.0] {
+        let py = vec![v(130.0 + sx * 40.0, 150.0), v(130.0 + sx * 118.0, 120.0), v(130.0 + sx * 128.0, 230.0), v(130.0 + sx * 50.0, 230.0)];
+        c.shape(&|p| sd_poly(p, &py), &|p| cel(p, v(130.0 + sx * 90.0, 170.0), light, armor, sh), 3.0);
+        let st = vec![v(130.0 + sx * 70.0, 148.0), v(130.0 + sx * 112.0, 136.0), v(130.0 + sx * 114.0, 146.0), v(130.0 + sx * 72.0, 158.0)];
+        c.flat(&|p| sd_poly(p, &st), accent, 1.5);
+    }
+    // Neck.
+    c.shape(&|p| sd_seg(p, v(130.0, 120.0), v(130.0, 200.0), 26.0, 34.0), &|p| cel(p, v(130.0, 160.0), light, mul(armor, 0.8), mul(armor, 0.45)), 3.0);
+    // Helmet: long head with a jutting jaw.
+    let head = vec![v(96.0, 60.0), v(130.0, 36.0), v(164.0, 60.0), v(168.0, 112.0), v(150.0, 150.0), v(110.0, 150.0), v(92.0, 112.0)];
+    c.shape(&|p| sd_poly(p, &head) - 4.0, &|p| cel(p, v(136.0, 90.0), light, armor, sh), 3.0);
+    // Horn.
+    let horn = vec![v(122.0, 46.0), v(130.0, 2.0), v(138.0, 46.0)];
+    c.shape(&|p| sd_poly(p, &horn), &|p| cel(p, v(131.0, 30.0), light, mul(armor, 1.2), sh), 2.5);
+    // Visor recess and eye slits.
+    let visor = vec![v(104.0, 82.0), v(156.0, 82.0), v(150.0, 104.0), v(110.0, 104.0)];
+    c.flat(&|p| sd_poly(p, &visor), [0.08, 0.06, 0.1], 2.0);
+    for sx in [-1.0f32, 1.0] {
+        let glow = move |p: Vec2| sd_seg(p, v(130.0 + sx * 8.0, 92.0), v(130.0 + sx * 22.0, 88.0), 3.0, 4.5);
+        c.flat(&move |p| glow(p) - 5.0, mul(eye, 0.35), 0.0);
+        c.flat(&glow, eye, 0.0);
+        c.flat(&move |p| glow(p) + 2.0, [1.0, 1.0, 1.0], 0.0);
+    }
+    // Jaw guard with accent teeth line.
+    let jaw = vec![v(108.0, 116.0), v(152.0, 116.0), v(146.0, 146.0), v(114.0, 146.0)];
+    c.shape(&|p| sd_poly(p, &jaw), &|p| cel(p, v(132.0, 130.0), light, accent, mul(accent, 0.6)), 2.5);
+    for i in 0..5 {
+        let x = 116.0 + i as f32 * 7.0;
+        c.flat(&|p| sd_seg(p, v(x, 126.0), v(x + 1.0, 140.0), 0.9, 0.9), mul(accent, 0.35), 0.0);
+    }
+    // Cheek fins.
+    for sx in [-1.0f32, 1.0] {
+        let fin = vec![v(130.0 + sx * 36.0, 70.0), v(130.0 + sx * 56.0, 92.0), v(130.0 + sx * 38.0, 112.0)];
+        c.shape(&|p| sd_poly(p, &fin), &|_| mul(armor, 1.1), 2.0);
+    }
+    c.image()
+}
+
+/// Sachiel-style Angel (Mass): dark body, white bird-skull mask with black
+/// sockets, bony shoulder plates, ribs, a glossy red core.
+fn angel_mass() -> ColorImage {
+    let (w, h) = (240usize, 260usize);
+    let mut c = Canvas::new(w, h);
+    let body = [0.16, 0.2, 0.17];
+    let bone = [0.94, 0.92, 0.86];
+    let light = v(1.0, 0.4);
+    // Arms (long, thin, bony elbows).
+    for sx in [-1.0f32, 1.0] {
+        let sh = v(120.0 + sx * 58.0, 104.0);
+        let el = v(120.0 + sx * 100.0, 168.0);
+        let ha = v(120.0 + sx * 80.0, 240.0);
+        c.shape(&|p| sd_seg(p, sh, el, 13.0, 8.0).min(sd_seg(p, el, ha, 8.0, 5.0)), &|p| cel(p, el, light, body, mul(body, 0.55)), 2.5);
+        c.flat(&|p| sd_poly(p, &[el + v(-6.0, -4.0), el + v(sx * 20.0, 14.0), el + v(6.0, 6.0)]), bone, 1.8);
+    }
+    // Torso (tapered).
+    let torso = vec![v(66.0, 96.0), v(174.0, 96.0), v(150.0, 230.0), v(90.0, 230.0)];
+    c.shape(&|p| sd_poly(p, &torso) - 4.0, &|p| cel(p, v(124.0, 150.0), light, body, mul(body, 0.55)), 3.0);
+    // Ribs.
+    for i in 0..4 {
+        let y = 168.0 + i as f32 * 14.0;
+        for sx in [-1.0f32, 1.0] {
+            c.flat(&|p| sd_seg(p, v(120.0 + sx * 18.0, y), v(120.0 + sx * 44.0, y - 8.0), 3.0, 1.5), bone, 1.2);
+        }
+    }
+    // Shoulder bone plates.
+    for sx in [-1.0f32, 1.0] {
+        c.shape(&|p| sd_ellipse(p, v(120.0 + sx * 56.0, 98.0), v(30.0, 16.0)), &|p| cel(p, v(120.0 + sx * 56.0, 98.0), light, bone, [0.7, 0.68, 0.64]), 2.5);
+    }
+    // Red core with a hard highlight.
+    c.shape(&|p| sd_circle(p, v(120.0, 138.0), 22.0), &|p| {
+        let k = ((p - v(110.0, 128.0)).length() / 30.0).clamp(0.0, 1.0);
+        mix([1.0, 0.45, 0.4], [0.5, 0.0, 0.04], k)
+    }, 3.0);
+    c.flat(&|p| sd_ellipse(p, v(111.0, 128.0), v(7.0, 4.5)), [1.0, 0.92, 0.9], 0.0);
+    // Bird-skull mask: oval face, beak point, black sockets with pin pupils.
+    let mask = move |p: Vec2| sd_ellipse(p, v(120.0, 58.0), v(30.0, 38.0)).min(sd_poly(p, &[v(104.0, 80.0), v(136.0, 80.0), v(120.0, 106.0)]));
+    c.shape(&mask, &|p| cel(p, v(126.0, 60.0), light, bone, [0.72, 0.7, 0.66]), 3.0);
+    for sx in [-1.0f32, 1.0] {
+        let e = v(120.0 + sx * 12.0, 54.0);
+        c.flat(&move |p| sd_ellipse(p, e, v(7.5, 10.0)), [0.03, 0.03, 0.04], 0.0);
+        c.flat(&move |p| sd_circle(p, e + v(0.0, 2.0), 2.0), [1.0, 0.95, 0.6], 0.0);
+    }
+    c.flat(&|p| sd_seg(p, v(120.0, 72.0), v(120.0, 96.0), 1.2, 0.6), [0.5, 0.48, 0.45], 0.0);
+    c.image()
+}
+
+/// Shamshel-style Angel (Splinter): magenta hooded cobra body with rows of
+/// eye spots, glowing whip arms and a small red core.
+fn angel_splinter() -> ColorImage {
+    let (w, h) = (240usize, 260usize);
+    let mut c = Canvas::new(w, h);
+    let body = [0.62, 0.16, 0.42];
+    let light = v(1.0, 0.3);
+    // Whips: chains of tapered segments along a sine curve, with glow.
+    for sx in [-1.0f32, 1.0] {
+        let pts: Vec<Vec2> = (0..14)
+            .map(|i| {
+                let t = i as f32 / 13.0;
+                v(120.0 + sx * (30.0 + t * 95.0), 120.0 + t * 120.0 + (t * 7.0).sin() * 18.0 * sx)
+            })
+            .collect();
+        let whip = move |p: Vec2| {
+            let mut d = f32::MAX;
+            for i in 0..pts.len() - 1 {
+                let r0 = 5.0 * (1.0 - i as f32 / 14.0) + 1.0;
+                d = d.min(sd_seg(p, pts[i], pts[i + 1], r0, r0 * 0.9));
+            }
+            d
+        };
+        c.flat(&|p| whip(p) - 6.0, [0.9, 0.5, 1.0], 0.0);
+        let w2 = whip.clone();
+        c.shape(&w2, &|_| [1.0, 0.85, 1.0], 0.0);
+    }
+    // Body: hood and long tapering trunk.
+    let trunk = vec![v(86.0, 80.0), v(154.0, 80.0), v(146.0, 200.0), v(126.0, 258.0), v(114.0, 258.0), v(94.0, 200.0)];
+    c.shape(&|p| sd_poly(p, &trunk) - 3.0, &|p| cel(p, v(124.0, 150.0), light, body, mul(body, 0.55)), 3.0);
+    let hood = vec![v(70.0, 70.0), v(120.0, 14.0), v(170.0, 70.0), v(156.0, 110.0), v(120.0, 96.0), v(84.0, 110.0)];
+    c.shape(&|p| sd_poly(p, &hood) - 3.0, &|p| cel(p, v(124.0, 60.0), light, mul(body, 1.2), mul(body, 0.6)), 3.0);
+    // Eye spots in two rows on the hood's underside and down the trunk.
+    for i in 0..5 {
+        for sx in [-1.0f32, 1.0] {
+            let e = v(120.0 + sx * (34.0 - i as f32 * 5.0), 84.0 + i as f32 * 20.0);
+            c.flat(&move |p| sd_circle(p, e, 5.0 - i as f32 * 0.5), [1.0, 0.82, 0.25], 1.5);
+            c.flat(&move |p| sd_circle(p, e, 1.8), [0.2, 0.05, 0.05], 0.0);
+        }
+    }
+    // Small red core.
+    c.shape(&|p| sd_circle(p, v(120.0, 168.0), 13.0), &|p| mix([1.0, 0.5, 0.45], [0.55, 0.0, 0.05], ((p - v(115.0, 162.0)).length() / 18.0).clamp(0.0, 1.0)), 2.5);
+    c.flat(&|p| sd_ellipse(p, v(115.0, 162.0), v(4.0, 2.5)), [1.0, 0.92, 0.9], 0.0);
+    c.image()
+}
+
+/// The baked textures (built once, on the first battle frame).
+pub struct Art {
+    pilots: HashMap<u32, TextureHandle>,
+    evas: [TextureHandle; 2],
+    mass: TextureHandle,
+    splinter: TextureHandle,
+}
+
+impl Art {
+    pub fn bake(ctx: &egui::Context, pilot_ids: impl Iterator<Item = u32>) -> Self {
+        let opt = TextureOptions::LINEAR;
+        let pilots = pilot_ids.map(|id| (id, ctx.load_texture(format!("cutin-pilot-{id}"), pilot(id), opt))).collect();
+        Self {
+            pilots,
+            evas: [ctx.load_texture("cutin-eva-0", eva(0), opt), ctx.load_texture("cutin-eva-1", eva(1), opt)],
+            mass: ctx.load_texture("cutin-mass", angel_mass(), opt),
+            splinter: ctx.load_texture("cutin-splinter", angel_splinter(), opt),
+        }
+    }
+
+    pub fn pilot(&self, id: u32) -> Option<&TextureHandle> {
+        self.pilots.get(&id)
+    }
+
+    pub fn eva(&self, mech_id: u32) -> &TextureHandle {
+        &self.evas[(mech_id % 2) as usize]
+    }
+
+    pub fn angel(&self, kind: AlienKind) -> &TextureHandle {
+        match kind {
+            AlienKind::Mass => &self.mass,
+            AlienKind::Splinter => &self.splinter,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every illustration bakes, has an opaque subject and a clear border.
+    /// GEOFRONT_ART_DUMP=<dir> also writes them as PAM files for review.
+    #[test]
+    fn illustrations_bake() {
+        let imgs = [("pilot0", pilot(0)), ("pilot1", pilot(1)), ("eva0", eva(0)), ("eva1", eva(1)), ("mass", angel_mass()), ("splinter", angel_splinter())];
+        for (name, img) in &imgs {
+            let n = img.pixels.len();
+            let solid = img.pixels.iter().filter(|p| p.a() > 200).count();
+            assert!(solid > n / 6, "{name}: {solid}/{n}");
+            assert!(img.pixels[0].a() == 0, "{name}: corner should be clear");
+            if let Ok(dir) = std::env::var("GEOFRONT_ART_DUMP") {
+                let [w, h] = img.size;
+                let mut out = format!("P7
+WIDTH {w}
+HEIGHT {h}
+DEPTH 4
+MAXVAL 255
+TUPLTYPE RGB_ALPHA
+ENDHDR
+").into_bytes();
+                for p in &img.pixels {
+                    out.extend_from_slice(&p.to_srgba_unmultiplied());
+                }
+                std::fs::write(format!("{dir}/{name}.pam"), out).unwrap();
+            }
+        }
+    }
+}
