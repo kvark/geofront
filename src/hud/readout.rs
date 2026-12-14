@@ -114,7 +114,8 @@ impl Readouts {
             age: 0.0,
         });
         let (head, head_col) = if destroyed {
-            ("DESTROYED", RED)
+            // The bold world stamp says DESTROYED; the card stays terse.
+            ("KILL", RED)
         } else if absorbed {
             ("BLOCKED", CYAN)
         } else {

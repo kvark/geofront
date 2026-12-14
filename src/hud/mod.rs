@@ -225,6 +225,9 @@ impl Magi {
         self.cutin.show(painter, view_rect, s, self.art.as_ref());
         let unit = mission.mech(player);
         let project = |w: Vec3| self.project(screen, w);
+        // The full-frame attack beat covers the bottom strip: hide the limb
+        // diagram (drawn after the cut-in) while it runs.
+        let unit = if self.cutin.full_frame_on() { None } else { unit };
         self.readouts.show(painter, view_rect, s, &project, unit, self.clock);
         // Banners last, so damage numbers never sit on top of them.
         let banner = match self.forced {

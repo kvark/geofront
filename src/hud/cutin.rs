@@ -129,6 +129,11 @@ impl CutIn {
         }
     }
 
+    /// The full-frame player attack beat is on screen.
+    pub fn full_frame_on(&self) -> bool {
+        self.card.as_ref().is_some_and(|c| c.angel.is_none()) && !self.lethal && self.t < self.dur
+    }
+
     /// The player attack beat: a full-frame painted close-up of the Eva
     /// (head, horn, shoulder) over radial speed lines, with the attack name
     /// in a bottom strip beside the pilot bust. Art and title never overlap:
@@ -282,7 +287,10 @@ impl CutIn {
                 // bust on the left, both rising out of the band.
                 let eh = h * 1.3;
                 let er = Rect::from_min_size(Pos2::new(view.max.x - eh * 1.13 + shift * 0.7, cy + h * 0.5 - slope * 0.75 - eh), Vec2::new(eh * 260.0 / 230.0, eh));
-                p.image(art.eva(card.mech_id).id(), er, uv, Color32::WHITE);
+                // The band is only used for the short lethal beat now (the full
+                // attack beat is full-frame): keep it to the bust and the title
+                // so the art never collides with a long attack name.
+                let _ = er;
                 if let Some(t) = art.pilot(card.pilot_id) {
                     let ih = h * 1.5;
                     let r = Rect::from_min_size(Pos2::new(view.min.x + 14.0 * s + shift * 1.15, cy + h * 0.5 + slope * 0.7 - ih), Vec2::new(ih * 200.0 / 240.0, ih));

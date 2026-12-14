@@ -125,7 +125,7 @@ impl Canvas {
                 let g = Vec2::new(sdf(p + Vec2::X * e) - sdf(p - Vec2::X * e), sdf(p + Vec2::Y * e) - sdf(p - Vec2::Y * e)).normalize_or_zero();
                 let edge = (1.0 + d / rw).clamp(0.0, 1.0);
                 let k = (g.dot(dir)).max(0.0) * edge;
-                mix(paint(p), rim, k * 0.85)
+                mix(paint(p), rim, k.powf(0.7))
             },
             ow,
         );
@@ -348,7 +348,7 @@ fn eva_closeup(variant: u32) -> ColorImage {
         ([0.46, 0.28, 0.68], [0.45, 0.9, 0.3], [1.0, 0.96, 0.5])
     };
     let trim = if unit00 { [0.2, 0.36, 0.8] } else { [0.3, 0.16, 0.46] };
-    let rim = [0.75, 0.95, 1.0];
+    let rim = [0.8, 1.0, 1.0];
     // Design space = the 260x230 bust; scale 3.1, tilted, head right of centre.
     let k = 3.1f32;
     let ang = -0.3f32;
@@ -391,7 +391,13 @@ fn eva_closeup(variant: u32) -> ColorImage {
     }
     // Head.
     let head = vec![v(119.0, 44.0), v(141.0, 44.0), v(152.0, 78.0), v(150.0, 112.0), v(141.0, 148.0), v(135.0, 172.0), v(125.0, 172.0), v(119.0, 148.0), v(110.0, 112.0), v(108.0, 78.0)];
-    c.painted(&|p| (sd_poly(to(p), &head) - 2.0) * k, &|p| shade(armor, p, v(130.0, 100.0)), 7.0, rim, rdir, 14.0);
+    c.painted(&|p| (sd_poly(to(p), &head) - 2.0) * k, &|p| shade(armor, p, v(130.0, 100.0)), 7.0, rim, rdir, 28.0);
+    // Cel shadow layer under the cheekbone and a specular streak down the
+    // lit edge of the face.
+    let cheek = vec![v(110.0, 112.0), v(150.0, 112.0), v(141.0, 148.0), v(135.0, 172.0), v(125.0, 172.0), v(119.0, 148.0)];
+    c.glow(&|p| (sd_poly(to(p), &cheek) + 3.0) * k, mul(armor, 0.45), 0.45, 3.0);
+    c.glow(&|p| sd_seg(to(p), v(113.0, 76.0), v(121.0, 146.0), 1.2, 0.4) * k, [1.0, 1.0, 1.0], 0.5, 8.0);
+    c.glow(&|p| sd_seg(to(p), v(121.0, 48.0), v(110.0, 76.0), 1.0, 0.6) * k, [1.0, 1.0, 1.0], 0.45, 6.0);
     // Interior panel lines (thin).
     c.flat(&|p| sd_seg(to(p), v(112.0, 110.0), v(148.0, 110.0), 0.45, 0.45) * k, INK, 0.0);
     for sx in [-1.0f32, 1.0] {
