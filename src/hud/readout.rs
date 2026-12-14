@@ -194,7 +194,8 @@ impl Readouts {
         let rise = 190.0 * t - 330.0 * t * t;
         let fade = (1.0 - (t - 0.8) / (POP_SECS - 0.8)).clamp(0.0, 1.0);
         let size = (if pop.big { 58.0 } else { 46.0 }) * s * scale;
-        let pos = base + Vec2::new(0.0, -rise * s);
+        // Left of the target: callout tags go up and to the right of the head.
+        let pos = base + Vec2::new(-90.0 * s, -rise * s);
         let col = with_alpha(pop.col, fade);
         // Hard drop shadow, then the number.
         slanted(p, pos + Vec2::new(3.0 * s, 3.0 * s), &pop.text, size, with_alpha(Color32::BLACK, fade * 0.9), Align2::CENTER_BOTTOM);
