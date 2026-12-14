@@ -291,6 +291,8 @@ impl HeightMap {
     }
 }
 
+/// Most samples one ray of a candidate walks (bounds the per-candidate cost).
+const MAX_RAY_STEPS: usize = 32;
 /// Eye heights and distances the vantage search tries, and its directions.
 const EYE_HEIGHTS: [f32; 11] = [8.0, 11.0, 14.0, 17.0, 20.0, 24.0, 28.0, 32.0, 38.0, 44.0, 50.0];
 /// Near vantages only: the lens is fitted to the cross, so 150 m is already
@@ -414,7 +416,9 @@ impl Search {
         let (mut blocked, mut total) = (0usize, 0usize);
         for lat in [-36.0f32, -24.0, -12.0, 0.0, 12.0, 24.0, 36.0] {
             let to = c + side * lat + Vec3::Y * 10.0;
-            let n = ((to - eye).length() / 2.0) as usize;
+            // Step no finer than needed for MAX_RAY_STEPS samples, so one
+            // candidate's cost stays bounded however far the vantage is.
+            let n = (((to - eye).length() / 2.0) as usize).min(MAX_RAY_STEPS);
             for i in 1..(n * 3 / 4).max(2) {
                 let q = eye + (to - eye) * (i as f32 / n as f32);
                 total += 1;
@@ -444,7 +448,7 @@ impl Search {
                         near += 1;
                         break;
                     }
-                    t += 2.0;
+                    t += (len * 0.55 / MAX_RAY_STEPS as f32).max(2.0);
                 }
             }
         }

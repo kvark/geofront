@@ -382,7 +382,12 @@ fn raster_fs(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
         let ink = mix(vec3<f32>(0.018, 0.012, 0.03), vec3<f32>(0.33, 0.13, 0.06), clamp(ink_fog * 2.0, 0.0, 0.6));
         // Angels: pale lilac-orange glow line (pre-Reinhard), not ink.
         let glow = vec3<f32>(2.6, 1.5, 2.2);
-        let line = select(ink, glow, is_angel());
+        // Player Evas in a kill shot: tint alpha 0.85, a warm rim line so
+        // they read against the dusk even at the wide shot's distance.
+        let rim = vec3<f32>(3.2, 2.4, 1.4);
+        let ta = draw_params.base_color_factor.a;
+        var line = select(ink, glow, is_angel());
+        line = select(line, rim, ta > 0.8 && ta < 0.9);
         let ink_mapped = line / (line + vec3<f32>(1.0));
         return vec4<f32>(encode_surface_color(ink_mapped, frame_params.settings.y > 0.5), 1.0);
     }
