@@ -1969,6 +1969,19 @@ pub fn combat_rig(
         // level with its centre, keeping the eye in the open street; widen the
         // lens when the street is too short to back off far enough.
         let top = c + Vec3::Y * 12.0;
+        // Establishing shot: a cut to a high, far vantage above the rooftops
+        // looking across at the whole cross (pitch about 15 deg, normal lens),
+        // so the city and the units give it scale.
+        if let Some(eye) = skyline::establishing_eye(c, -along, 130.0, 40.0) {
+            let focus = c + Vec3::Y * 11.0;
+            let fov: f32 = 0.5;
+            let reach = (fov * 0.5).tan() * view.aspect * (eye - focus).length();
+            // Camera-right from the actual vantage (it may look from any side).
+            let right = (focus - eye).cross(Vec3::Y).normalize_or_zero();
+            let shift = right * (view.hud_frac * reach);
+            // The eye stays put (it was checked against the city); only the aim shifts.
+            return CamRig { eye, focus: focus + shift, fov };
+        }
         // Back off in whichever direction the open street allows the most
         // room (the battle's own axis first), up to 40 m.
         let mut best = (f32::MIN, c);

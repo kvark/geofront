@@ -112,6 +112,246 @@ pub fn spawn_cavern(engine: &mut blade_engine::Engine) -> blade_engine::ObjectHa
     engine.add_object_with_model("geofront-cavern", model, transform(Vec3::ZERO), blade_engine::DynamicInput::Empty)
 }
 
+/// Möller-Trumbore: distance along 'dir' to the triangle, if it is hit.
+fn ray_tri(o: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
+    let (e1, e2) = (b - a, c - a);
+    let p = dir.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() < 1e-9 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let t0 = o - a;
+    let u = t0.dot(p) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = t0.cross(e1);
+    let v = dir.dot(q) * inv;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = e2.dot(q) * inv;
+    (t > 1e-4).then_some(t)
+}
+
+/// Ray hits against the city's solid triangles: 'f' sees (distance) for each.
+fn city_hits(o: Vec3, dir: Vec3, mut f: impl FnMut(f32)) {
+    MODELS.with(|cell| {
+        let cache = cell.borrow();
+        let Some((sky, _)) = cache.as_ref() else {
+            return;
+        };
+        for (_, mesh) in sky.city.layers() {
+            if mesh.hull {
+                continue;
+            }
+            for t in mesh.indices.chunks_exact(3) {
+                let (a, b, c) = (mesh.verts[t[0] as usize].pos, mesh.verts[t[1] as usize].pos, mesh.verts[t[2] as usize].pos);
+                if let Some(d) = ray_tri(o, dir, a, b, c) {
+                    f(d);
+                }
+            }
+        }
+    });
+}
+
+/// Coarse height map of the city (1 m cells, max solid height per cell),
+/// built once from the city triangles. Sight tests march it instead of
+/// ray-casting every triangle, so a vantage search costs milliseconds.
+struct HeightMap {
+    half: f32,
+    n: usize,
+    h: Vec<f32>,
+}
+
+const HM_HALF: f32 = 300.0;
+
+impl HeightMap {
+    fn build() -> Option<Self> {
+        MODELS.with(|cell| {
+            let cache = cell.borrow();
+            let (sky, _) = cache.as_ref()?;
+            let n = (HM_HALF * 2.0) as usize;
+            let mut h = vec![0.0f32; n * n];
+            for (_, mesh) in sky.city.layers() {
+                if mesh.hull {
+                    continue;
+                }
+                for t in mesh.indices.chunks_exact(3) {
+                    let p = [mesh.verts[t[0] as usize].pos, mesh.verts[t[1] as usize].pos, mesh.verts[t[2] as usize].pos];
+                    let lo = p[0].min(p[1]).min(p[2]);
+                    let hi = p[0].max(p[1]).max(p[2]);
+                    // Skip flat sheets and long thin things (ground, wires):
+                    // walls under every roof already carry the height.
+                    if hi.y - lo.y < 0.5 || hi.x - lo.x > 40.0 || hi.z - lo.z > 40.0 {
+                        continue;
+                    }
+                    let x0 = ((lo.x + HM_HALF).floor().max(0.0)) as usize;
+                    let x1 = ((hi.x + HM_HALF).floor().max(0.0) as usize).min(n - 1);
+                    let z0 = ((lo.z + HM_HALF).floor().max(0.0)) as usize;
+                    let z1 = ((hi.z + HM_HALF).floor().max(0.0) as usize).min(n - 1);
+                    for z in z0..=z1 {
+                        for x in x0..=x1 {
+                            let c = &mut h[z * n + x];
+                            *c = c.max(hi.y);
+                        }
+                    }
+                }
+            }
+            Some(Self { half: HM_HALF, n, h })
+        })
+    }
+
+    /// Lowest height within a metre: drops slivers, pylons and the 1 m
+    /// rounding of cell footprints, keeps real tower walls.
+    fn eroded(&self, x: f32, z: f32) -> f32 {
+        [(0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)]
+            .iter()
+            .map(|(dx, dz)| self.at(x + dx, z + dz))
+            .fold(f32::MAX, f32::min)
+    }
+
+    fn at(&self, x: f32, z: f32) -> f32 {
+        let (fx, fz) = (x + self.half, z + self.half);
+        if fx < 0.0 || fz < 0.0 || fx >= self.n as f32 || fz >= self.n as f32 {
+            return 0.0;
+        }
+        self.h[fz as usize * self.n + fx as usize]
+    }
+}
+
+thread_local! {
+    static HEIGHTS: RefCell<Option<HeightMap>> = const { RefCell::new(None) };
+}
+
+fn with_heights<R>(f: impl FnOnce(&HeightMap) -> R) -> Option<R> {
+    HEIGHTS.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.is_none() {
+            *c = HeightMap::build();
+        }
+        c.as_ref().map(f)
+    })
+}
+
+/// The eye is inside a building, or has a wall within a few metres (a lens
+/// that near a facade shows only windows).
+pub fn inside_city(p: Vec3) -> bool {
+    with_heights(|m| {
+        if m.at(p.x, p.z) >= p.y {
+            return true;
+        }
+        (0..8).any(|i| {
+            let a = std::f32::consts::TAU * i as f32 / 8.0;
+            m.at(p.x + a.cos() * 6.0, p.z + a.sin() * 6.0) >= p.y
+        })
+    })
+    .unwrap_or(false)
+}
+
+/// Nothing solid between 'eye' and 'target'.
+pub fn sight_clear(eye: Vec3, target: Vec3) -> bool {
+    with_heights(|m| {
+        let d = target - eye;
+        let len = d.length();
+        let steps = (len / 0.75) as usize;
+        // Stop short of the target so the cross's own street (and the
+        // towers lining it) never count against the view.
+        (1..steps).all(|i| {
+            let t = i as f32 / steps as f32;
+            let p = eye + d * t;
+            p.y > m.eroded(p.x, p.z) || (target - p).length() < 4.0
+        })
+    })
+    .unwrap_or(true)
+}
+
+thread_local! {
+    static ESTABLISH: std::cell::Cell<Option<([u32; 3], Option<Vec3>)>> = const { std::cell::Cell::new(None) };
+}
+
+/// A high, far vantage for the kill's establishing shot of the cross at 'c':
+/// above the rooftops, outside the street, not inside any building, with a
+/// clear line of sight to the base, middle and top of the cross. Directions
+/// nearest 'prefer' (the street's axis) are tried first. Cached per cross.
+pub fn establishing_eye(c: Vec3, prefer: Vec3, dist: f32, height: f32) -> Option<Vec3> {
+    let key = [c.x.to_bits(), c.z.to_bits(), dist.to_bits()];
+    if let Some((k, v)) = ESTABLISH.with(|e| e.get()) {
+        if k == key {
+            return v;
+        }
+    }
+    let mut dirs: Vec<Vec3> = (0..36)
+        .map(|i| {
+            let a = std::f32::consts::TAU * i as f32 / 36.0;
+            Vec3::new(a.cos(), 0.0, a.sin())
+        })
+        .collect();
+    let p = prefer.normalize_or_zero();
+    dirs.sort_by(|a, b| b.dot(p).partial_cmp(&a.dot(p)).unwrap_or(std::cmp::Ordering::Equal));
+    #[cfg(not(target_arch = "wasm32"))]
+    let t0 = std::time::Instant::now();
+    let mut found: Option<Vec3> = None;
+    let mut best = 0;
+    let (mut n_in, mut n_sight) = (0, 0);
+    // A fan of sight lines (three heights, five offsets across the view), so a
+    // thin slit between two towers does not count as a view.
+    let fan = |eye: Vec3| -> usize {
+        let to = Vec3::new(c.x - eye.x, 0.0, c.z - eye.z).normalize_or_zero();
+        let side = to.cross(Vec3::Y);
+        let mut n = 0;
+        for lat in [-6.0f32, -3.0, 0.0, 3.0, 6.0] {
+            for y in [2.0f32, 12.0, 24.0] {
+                if sight_clear(eye, c + side * lat + Vec3::Y * y) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    // Flattest pitch first (about 17 deg); steeper only when towers force it.
+    'ladder: for limit in [0.31f32, 0.37, 0.45] {
+    'search: for scale in [1.0f32, 0.9, 0.8] {
+        for hh in [0.0f32, 8.0] {
+            for d in &dirs {
+                let eye = Vec3::new(c.x, height + hh, c.z) + *d * dist * scale;
+                // Keep the pitch near 15 deg (17 at most) from eye to the cross's middle.
+                let flat = glam::Vec2::new(eye.x - c.x, eye.z - c.z).length().max(1.0);
+                if (eye.y - (c.y + 11.0)) / flat > limit {
+                    continue;
+                }
+                if inside_city(eye) {
+                    n_in += 1;
+                    continue;
+                }
+                if ![1.0f32, 12.0, 25.0].iter().all(|y| sight_clear(eye, c + Vec3::Y * *y)) {
+                    n_sight += 1;
+                    continue;
+                }
+                let score = fan(eye);
+                if score > best {
+                    best = score;
+                    found = Some(eye);
+                }
+                if best >= 15 {
+                    break 'search;
+                }
+            }
+        }
+    }
+    if best >= 12 {
+        break 'ladder;
+    }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    info!("establishing_eye search took {:?}", t0.elapsed());
+    info!("establishing_eye tried: {n_in} inside/crowded, {n_sight} blocked, best fan {best}/15");
+    info!("establishing_eye: cross {c:?} -> {found:?}");
+    ESTABLISH.with(|e| e.set(Some((key, found))));
+    found
+}
+
 impl Skyline {
     pub fn spawn(engine: &mut blade_engine::Engine) -> Self {
         MODELS.with(|cell| {
