@@ -44,6 +44,9 @@ pub struct Magi {
     camera: Option<(Vec3, Quat, f32)>,
     /// An Angel death cross is standing (or fading) in the 3D view.
     cross_up: bool,
+    /// Frames the camera has been set while a cross is up: the HUD paints before
+    /// the frame's camera is known, so the first of them is the previous shot.
+    cross_cams: u32,
     /// Harness only (screenshots): GEOFRONT_MAGI_BANNER=pattern|emergency
     /// keeps that banner up, =off hides them.
     forced: Option<Banner>,
@@ -80,6 +83,7 @@ impl Magi {
             emergency_on: false,
             camera: None,
             cross_up: false,
+            cross_cams: 0,
             forced,
             cutin: cutin::CutIn::new(),
             art: None,
@@ -165,12 +169,18 @@ impl Magi {
     /// Whether a death cross is on screen: the phase wipe waits for it.
     pub fn set_cross(&mut self, up: bool) {
         self.cross_up = up;
+        if !up {
+            self.cross_cams = 0;
+        }
     }
 
     pub fn set_camera(&mut self, cam: &blade_engine::FrameCamera) {
         let o = cam.transform.orientation;
         let q = Quat::from_xyzw(o.v.x, o.v.y, o.v.z, o.s);
         self.camera = Some((Vec3::from(cam.transform.position), q, cam.fov_y));
+        if self.cross_up {
+            self.cross_cams += 1;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -203,6 +213,7 @@ impl Magi {
                 self.readouts.demo_chain(cell_to_world(m.position) + Vec3::Y * 3.0);
             }
         }
+        self.readouts.set_hold_kill(self.cross_up);
         self.readouts.tick(if cut || banner_up || self.phases.wipe_visible() { 0.0 } else { dt });
         self.phases.observe(mission, dt, cut || banner_up || self.cross_up);
         let battle = view == ViewMode::Battle;
@@ -264,6 +275,8 @@ impl Magi {
             // not callout tags.
             if !self.cross_up {
                 self.tags(painter, mission, screen, player, enemy, s);
+            } else if self.cross_cams > 0 {
+                self.eva_markers(painter, mission, screen, view_rect, s);
             }
             // The panel has nothing to say during a kill (it would sit on
             // RESOLUTION PENDING): hide it until the cross is gone.
@@ -330,6 +343,35 @@ impl Magi {
             screen.min.x + (x + 1.0) * 0.5 * screen.width(),
             screen.min.y + (1.0 - y) * 0.5 * screen.height(),
         ))
+    }
+
+    /// During a kill's establishing shot the Evas are small: a chevron and the
+    /// name over each, nothing else (the full tags would sit on the cross).
+    fn eva_markers(&self, p: &Painter, mission: &Mission, screen: Rect, view: Rect, s: f32) {
+        let mut placed: Vec<Rect> = Vec::new();
+        for m in mission.mechs.iter().filter(|m| !m.destroyed && m.team == Team::Player) {
+            let Some(at) = self.project(screen, cell_to_world(m.position) + Vec3::Y * 5.4) else {
+                continue;
+            };
+            if !view.shrink(12.0 * s).contains(at) {
+                continue;
+            }
+            let (title, _) = tag_text(mission, m);
+            let w = 6.0 * s;
+            let galley = p.layout_no_wrap(title, FontId::proportional(11.0 * s), AMBER);
+            let size = galley.size() + Vec2::new(8.0, 3.0) * s;
+            // Name plates that would overlap climb until they are clear.
+            let mut tr = Rect::from_center_size(at + Vec2::new(0.0, -w * 1.5 - 9.0 * s), size);
+            while placed.iter().any(|r| r.intersects(tr)) && tr.min.y > view.min.y {
+                tr = tr.translate(Vec2::new(0.0, -(size.y + 2.0 * s)));
+            }
+            placed.push(tr);
+            let tri = vec![at + Vec2::new(-w, -w * 1.5), at + Vec2::new(w, -w * 1.5), at];
+            p.add(egui::Shape::convex_polygon(tri, with_alpha(AMBER, 0.9), st(1.2, INK)));
+            p.line_segment([tr.center_bottom(), at + Vec2::new(0.0, -w * 1.5)], st(1.0, with_alpha(AMBER, 0.8)));
+            p.rect_filled(tr, 2.0 * s, with_alpha(INK, 0.7));
+            p.galley(tr.center() - galley.size() * 0.5, galley, AMBER);
+        }
     }
 
     fn tags(&self, p: &Painter, mission: &Mission, screen: Rect, player: u32, enemy: u32, s: f32) {

@@ -1,6 +1,7 @@
 //! Battle stage + city overview: Kenney road tiles, Space Kit underground,
 //! Procedural Eva mechs and Angels (src/procgen/units.rs), street/hangar lights.
 
+mod cross_frame;
 mod fx;
 mod skyline;
 mod traffic;
@@ -541,6 +542,11 @@ impl Arena {
         self.fx.cross_pos()
     }
 
+    /// Seconds the death cross has been up.
+    pub fn cross_age(&self) -> f32 {
+        self.fx.cross_age()
+    }
+
     /// Face standing crosses square to a camera looking along 'fwd'.
     pub fn face_crosses(&mut self, fwd: Vec3) {
         self.fx.face_crosses(fwd);
@@ -812,6 +818,7 @@ impl Arena {
         self.core_pulse.retain(|_, t| *t > 0.0);
         // A wreck collapses when the killing blow lands, not when it is dealt.
         let incoming: Vec<u32> = self.pending_hits.iter().map(|p| p.target_id).collect();
+        let kill_rim = self.fx.cross_pos().is_some();
 
         for mech in &mission.mechs {
             let Some(vis) = self.visuals.get_mut(&mech.id) else {
@@ -954,6 +961,10 @@ impl Arena {
                 tint[0] = (tint[0] + 3.2 * flash).min(5.0);
                 tint[1] = (tint[1] + 2.4 * flash).min(4.4);
                 tint[2] = (tint[2] + 1.1 * flash).min(3.2);
+            }
+            // Kill shot: tag the player Evas so their outline turns into a rim.
+            if kill_rim && mech.team == Team::Player && mech.alien.is_none() {
+                tint[3] = 0.85;
             }
             vis.rig.tint(engine, tint);
 
@@ -1672,8 +1683,16 @@ fn damp_step(change: f32, vel: f32, smooth_time: f32, dt: f32) -> (f32, f32) {
     ((change + temp) * k, (vel - omega * temp) * k)
 }
 
-fn frame_camera(eye: Vec3, focus: Vec3, fov_y: f32) -> blade_engine::FrameCamera {
-    let view = Mat4::look_at_rh(eye, focus, Vec3::Y);
+fn frame_camera(eye: Vec3, focus: Vec3, fov_y: f32, roll: f32) -> blade_engine::FrameCamera {
+    let mut up = Vec3::Y;
+    if roll != 0.0 {
+        let fwd = (focus - eye).normalize_or_zero();
+        let right0 = fwd.cross(Vec3::Y).normalize_or_zero();
+        let up0 = right0.cross(fwd);
+        let (s, c) = roll.sin_cos();
+        up = up0 * c - right0 * s;
+    }
+    let view = Mat4::look_at_rh(eye, focus, up);
     let world = view.inverse();
     let (_, rot, trans) = world.to_scale_rotation_translation();
     let q: Quat = rot;
@@ -1715,11 +1734,14 @@ pub struct CamView {
     pub push_in: f32,
     /// Base of a standing Angel death cross: frame all of it.
     pub cross: Option<Vec3>,
+    /// Seconds since that cross appeared.
+    #[allow(dead_code)]
+    pub cross_age: f32,
 }
 
 impl Default for CamView {
     fn default() -> Self {
-        Self { aspect: 1100.0 / 720.0, hud_frac: 360.0 / 1100.0, push_in: 0.0, cross: None }
+        Self { aspect: 1100.0 / 720.0, hud_frac: 360.0 / 1100.0, push_in: 0.0, cross: None, cross_age: 0.0 }
     }
 }
 
@@ -1729,11 +1751,13 @@ pub struct CamRig {
     pub eye: Vec3,
     pub focus: Vec3,
     pub fov: f32,
+    /// Turn about the view axis, radians (the kill shot stands the cross upright with it).
+    pub roll: f32,
 }
 
 impl CamRig {
     pub fn frame(self) -> blade_engine::FrameCamera {
-        frame_camera(self.eye, self.focus, self.fov)
+        frame_camera(self.eye, self.focus, self.fov, self.roll)
     }
 }
 
@@ -1793,6 +1817,109 @@ fn lamp_in_the_way(eye: Vec3, focus: Vec3, lamps: &[Vec2]) -> bool {
 
 /// Swing the eye around the focus until no lamp post blocks the middle of
 /// the frame (small angles first, always back inside the street).
+/// Height of the cross's tip.
+const CROSS_TIP: f32 = 25.0;
+
+/// Up-pitch cap of the two-shot, radians (22 deg).
+const TWO_SHOT_PITCH: f32 = 0.384;
+/// Half the horizontal field the two-shot keeps for the cross and both Evas, metres.
+const TWO_SHOT_HALF_W: f32 = 7.0;
+
+/// Low two-shot, the fallback when a kill finds no wide vantage at all:
+/// from behind the Evas, looking at the cross. The cross is kept on the
+/// optical axis horizontally and the up-pitch is capped at 22 degrees, so
+/// its pillar stays upright on screen (an off-axis, steeply pitched view
+/// splays it). Candidates are scored for both Evas in sight and in frame.
+fn two_shot(c: Vec3, evas: &[Vec3], fallback: Vec3, view: &CamView) -> Option<CamRig> {
+    let mid = evas.iter().copied().sum::<Vec3>() / evas.len() as f32;
+    let mut back = Vec3::new(mid.x - c.x, 0.0, mid.z - c.z).normalize_or_zero();
+    if back == Vec3::ZERO {
+        back = fallback.normalize_or_zero();
+    }
+    let (lo, hi) = crate::procgen::skyline::street_bounds(STREET_CAM_MARGIN);
+    let vis = (view.aspect * (1.0 - view.hud_frac)).max(0.5);
+    let lamps = lamp_posts();
+    let mut best: Option<(f32, Vec3, f32, f32)> = None;
+    for i in 0..32 {
+        let t = std::f32::consts::TAU * i as f32 / 32.0;
+        let dir = Vec3::new(t.cos(), 0.0, t.sin());
+        for r in [26.0f32, 22.0, 18.0, 15.0, 12.0] {
+            // Walk out from the cross along 'dir' until the street edge.
+            let mut e;
+            let mut k = 1.0f32;
+            for (dv, cv, l, h) in [(dir.x, c.x, lo.x, hi.x), (dir.z, c.z, lo.y, hi.y)] {
+                if dv > 1e-5 {
+                    k = k.min((h - cv) / (dv * r));
+                } else if dv < -1e-5 {
+                    k = k.min((l - cv) / (dv * r));
+                }
+            }
+            e = c + dir * (r * k.clamp(0.0, 1.0));
+            e.y = 2.6;
+            let dc = Vec2::new(e.x - c.x, e.z - c.z).length();
+            if dc < 9.0 {
+                continue;
+            }
+            // Both Evas in sight (strict, pylons count), and both in front of
+            // the lens and inside the horizontal field.
+            let seen = skyline::evas_seen(e, evas);
+            let fwd = Vec3::new(c.x - e.x, 0.0, c.z - e.z).normalize_or_zero();
+            let right = fwd.cross(Vec3::Y);
+            let half_w = (TWO_SHOT_HALF_W / dc).atan();
+            let mut framed = 0.0f32;
+            for u in evas {
+                let rel = Vec3::new(u.x - e.x, 0.0, u.z - e.z);
+                let depth = rel.dot(fwd);
+                if depth > 1.5 && (rel.dot(right) / depth).abs().atan() < half_w {
+                    framed += 1.0;
+                }
+            }
+            // A lamp post in the middle of the view hides the cross base and
+            // splits the Evas.
+            let lamp = if lamp_in_the_way(e, c + Vec3::Y * 10.0, &lamps) { 60.0 } else { 0.0 };
+            // The Evas should stand side by side, not one behind the other:
+            // reward the smaller of their angular separations, up to 8 deg.
+            let az: Vec<f32> = evas
+                .iter()
+                .map(|u| {
+                    let rel = Vec3::new(u.x - e.x, 0.0, u.z - e.z);
+                    rel.dot(right).atan2(rel.dot(fwd))
+                })
+                .collect();
+            let mut sep = 1.0f32;
+            for i in 0..az.len() {
+                for j in i + 1..az.len() {
+                    sep = sep.min((az[i] - az[j]).abs());
+                }
+            }
+            let score = seen * 40.0 + framed * 30.0 + dc * 1.2 + dir.dot(back) * 10.0 - lamp + sep.min(0.14) / 0.14 * 45.0;
+            if best.map_or(true, |(s, _, _, _)| score > s) {
+                best = Some((score, e, seen, framed));
+            }
+        }
+    }
+    let Some((score, eye, seen, framed)) = best else {
+        log::info!("two_shot: no street eye for cross {c:?}");
+        return None;
+    };
+    let dc = Vec2::new(eye.x - c.x, eye.z - c.z).length().max(1.0);
+    // Angles above and below level to the cross tip and to the ground.
+    let up = ((CROSS_TIP - eye.y) / dc).atan();
+    let down = (eye.y / dc).atan();
+    let pitch = ((up - down) * 0.5).clamp(0.0, TWO_SHOT_PITCH);
+    let half_v = (up - pitch).max(down + pitch) + 0.05;
+    let half_h = (TWO_SHOT_HALF_W / dc).atan();
+    // A little wider than the fit, so the tip clears the top edge and the
+    // KILL panel.
+    let fov = ((2.0 * half_v).max(2.0 * (half_h / vis).atan()) * 1.12).clamp(0.6, 2.1);
+    let focus = Vec3::new(c.x, eye.y + dc * pitch.tan(), c.z);
+    log::info!(
+        "two_shot: cross {c:?} eye {eye:?} dist {dc:.1} pitch {:.1} deg fov {fov:.2} evas seen {seen:.2} framed {framed:.0} score {score:.0}",
+        pitch.to_degrees()
+    );
+    Some(CamRig { eye, focus, fov, roll: 0.0 })
+}
+
 fn clear_of_lamps(focus: Vec3, eye: Vec3) -> Vec3 {
     let lamps = lamp_posts();
     if !lamp_in_the_way(eye, focus, &lamps) {
@@ -1869,6 +1996,7 @@ impl CamSmoother {
             eye: cur.eye + (full.eye - base.eye),
             focus: cur.focus + (full.focus - base.focus),
             fov: cur.fov + (full.fov - base.fov),
+            roll: 0.0,
         }
         .frame()
     }
@@ -1973,16 +2101,26 @@ pub fn combat_rig(
         // looking across at the whole cross (pitch about 15 deg, normal lens),
         // so the city and the units give it scale.
         let evas: Vec<Vec3> = mission.mechs.iter().filter(|m| m.team == Team::Player && !m.destroyed).map(|m| cell_to_world(m.position)).collect();
-        if let Some(eye) = skyline::establishing_eye(c, -along, &evas) {
+        let vantage = skyline::establishing_eye(c, -along, &evas);
+        let wide = vantage;
+        // The wide shot over the city holds the whole beat whenever a vantage
+        // exists: the Evas are marked by chevrons even where the city hides
+        // them. The two-shot is only the fallback when no wide vantage exists.
+        if wide.is_none() {
+            if let Some(rig) = two_shot(c, &evas, -along, &view) {
+                return rig;
+            }
+        }
+        if let Some(eye) = wide.map(|v| v.eye) {
+            // The lens that fills about half the frame height is the starting
+            // point; the fit widens it and aims so the whole cross (tip,
+            // crossbar ends, base) sits inside the visible window with a margin,
+            // clear of the KILL card, following the cross up when it launches.
             let focus = c + Vec3::Y * 12.0;
-            // Lens chosen so the cross fills about half the frame height.
-            let fov: f32 = (2.0 * (skyline::CROSS_FRAME_H / (eye - focus).length()).atan()).clamp(0.2, 0.7);
-            let reach = (fov * 0.5).tan() * view.aspect * (eye - focus).length();
-            // Camera-right from the actual vantage (it may look from any side).
-            let right = (focus - eye).cross(Vec3::Y).normalize_or_zero();
-            let shift = right * (view.hud_frac * reach);
-            // The eye stays put (it was checked against the city); only the aim shifts.
-            return CamRig { eye, focus: focus + shift, fov };
+            let design: f32 = (2.0 * (skyline::CROSS_FRAME_H / (eye - focus).length()).atan()).clamp(skyline::MIN_FOV, 0.7);
+            let fit = cross_frame::fit(eye, c, fx::cross_lift(view.cross_age), view.aspect, view.hud_frac, design);
+            cross_frame::report(&fit, view.cross_age, view.aspect, view.hud_frac);
+            return CamRig { eye, focus: fit.focus, fov: fit.fov, roll: fit.roll };
         }
         // Back off in whichever direction the open street allows the most
         // room (the battle's own axis first), up to 40 m.
@@ -2032,16 +2170,16 @@ pub fn combat_rig(
             let ctr = Vec3::new(c.x, eye.y, c.z);
             let reach = (fov * 0.5).tan() * view.aspect * dh;
             let shift = side * (view.hud_frac * reach);
-            return CamRig { eye: eye + shift * 0.35, focus: ctr + shift, fov };
+            return CamRig { eye: eye + shift * 0.35, focus: ctr + shift, fov, roll: 0.0 };
         }
         let fov = fov_h.max(fov_w).clamp(1.0, 2.0);
         let reach = (fov * 0.5).tan() * view.aspect * (eye - top).length();
         let shift = side * (view.hud_frac * reach);
-        return CamRig { eye: eye + shift * 0.35, focus: top + shift, fov };
+        return CamRig { eye: eye + shift * 0.35, focus: top + shift, fov, roll: 0.0 };
     }
     let reach = (fov * 0.5).tan() * view.aspect * (eye - focus).length();
     let shift = side * (view.hud_frac * reach);
-    CamRig { eye: eye + shift * 0.35, focus: focus + shift + Vec3::Y * (0.2 + k * 0.4), fov }
+    CamRig { eye: eye + shift * 0.35, focus: focus + shift + Vec3::Y * (0.2 + k * 0.4), fov, roll: 0.0 }
 }
 
 /// Geofront overview: low enough to see the ceiling-hung towers.
@@ -2056,10 +2194,10 @@ pub fn city_camera(mode: ViewMode) -> blade_engine::FrameCamera {
             // between towers (Eva city establishing beat).
             let eye = Vec3::new(50.0, 20.0, -14.0);
             let focus = Vec3::new(0.0, 4.0, 8.0);
-            frame_camera(eye, focus, 0.76)
+            frame_camera(eye, focus, 0.76, 0.0)
         }
         ViewMode::CityUnderground => {
-            frame_camera(UG_EYE, UG_FOCUS, 0.95)
+            frame_camera(UG_EYE, UG_FOCUS, 0.95, 0.0)
         }
         ViewMode::Battle => FlyCam::from_eye_focus(
             Vec3::new(-1.5, 3.2, 11.0),
@@ -2206,7 +2344,7 @@ impl FlyCam {
     }
 
     pub fn camera(&self) -> blade_engine::FrameCamera {
-        frame_camera(self.pos, self.pos + self.look_dir(), 0.85)
+        frame_camera(self.pos, self.pos + self.look_dir(), 0.85, 0.0)
     }
 }
 
