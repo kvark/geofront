@@ -32,7 +32,8 @@ const SHOCK_R: [f32; 4] = [1.4, 2.8, 4.3, 5.8];
 const FLARE_R: [f32; 3] = [0.42, 0.66, 0.95];
 const DIM_R: [f32; 4] = [0.3, 0.4, 0.52, 0.68];
 const PILLAR_H: f32 = 24.0;
-const BAR_Y: f32 = 8.0;
+/// Crossbar at ~73% of the pillar, as in the NGE crosses.
+const BAR_Y: f32 = 17.5;
 const BAR_HALF: f32 = 3.0;
 /// Beacon halo radii: small in the street, big for the surface overview.
 const BLINK_R: [f32; 3] = [0.32, 0.8, 1.5];
@@ -422,6 +423,17 @@ impl Fx {
         let rot = Quat::from_rotation_arc(Vec3::Z, if face == Vec3::ZERO { Vec3::Z } else { face });
         self.ripples.push(Timed { pos: at, rot, age: 0.0 });
         self.burst(at, face, 8, 0, [0.9, 0.7, 0.3]);
+    }
+
+    /// Turn standing crosses so the crossbar spans across the view from
+    /// 'eye' (yaw only: the pillar stays vertical).
+    pub fn face_crosses(&mut self, eye: Vec3) {
+        for b in &mut self.blasts {
+            let d = glam::Vec2::new(eye.x - b.pos.x, eye.z - b.pos.z);
+            if d.length_squared() > 1e-4 {
+                b.rot = Quat::from_rotation_y((-d.y).atan2(d.x));
+            }
+        }
     }
 
     /// Base of the Angel death cross while one is on screen.
