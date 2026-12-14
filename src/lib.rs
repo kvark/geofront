@@ -779,6 +779,8 @@ impl Game {
             .tick(&mut self.engine, &self.mission, self.selected_player, dt);
         self.arena.sync_lights(&mut self.engine, &self.mission);
 
+        // Before the HUD paints, so the first frame of a kill already hides the tags.
+        self.magi.set_cross(self.arena.cross_pos().is_some());
         let raw_input = self.egui_state.take_egui_input(&self.window);
         let egui_context = self.egui_state.egui_ctx().clone();
 
