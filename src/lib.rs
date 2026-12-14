@@ -68,6 +68,27 @@ pub fn run() {
     event_loop.run_app(&mut app).expect("run");
 }
 
+/// Screenshot harness: GEOFRONT_DEMO=damage wounds the first Eva (limb
+/// diagram colours), =sync raises every pilot's sync (CRITICAL / CORE stamps).
+fn demo_setup(mission: &mut Mission) {
+    match std::env::var("GEOFRONT_DEMO").as_deref() {
+        Ok("damage") => {
+            if let Some(m) = mission.mechs.iter_mut().find(|m| m.team == units::Team::Player) {
+                m.apply_damage(LimbKind::LeftArm, 20.0);
+                m.apply_damage(LimbKind::RightLeg, 36.0);
+                m.apply_damage(LimbKind::RightArm, 90.0);
+                m.apply_damage(LimbKind::Torso, 30.0);
+            }
+        }
+        Ok("sync") => {
+            for p in &mut mission.pilots {
+                p.sync = 1.0;
+            }
+        }
+        _ => {}
+    }
+}
+
 fn run_smoke() {
     info!("Running combat smoke test");
     let mut mission = Mission::new_skirmish();
@@ -392,7 +413,8 @@ impl Game {
             None,
         );
 
-        let mission = Mission::new_skirmish();
+        let mut mission = Mission::new_skirmish();
+        demo_setup(&mut mission);
         let view_mode = initial_view_mode();
         let autoplay = std::env::var_os("GEOFRONT_AUTOPLAY").is_some();
         // Denser Tokyo-3 scenes need ~150s under lavapipe on a fast runner and

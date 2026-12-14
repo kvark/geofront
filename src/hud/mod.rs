@@ -121,6 +121,12 @@ impl Magi {
         let Some(t) = mission.mech(target_id) else {
             return;
         };
+        if let CombatFx::Result { dmg, absorbed, field_broke, crit, core, destroyed, .. } = fx {
+            log::info!(
+                "READOUT at {:.2}s: dmg {dmg} absorbed={absorbed} break={field_broke} crit={crit} core={core} destroyed={destroyed}",
+                self.clock
+            );
+        }
         let h = if t.alien.is_some() { 3.6 } else { 3.2 };
         let world = cell_to_world(t.position) + Vec3::Y * h;
         self.readouts.result(mission, fx, self.cutin.remaining() - 0.1, world);

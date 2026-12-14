@@ -193,7 +193,7 @@ impl Readouts {
         let scale = 1.0 + 0.9 * (1.0 - t / 0.14).max(0.0) + 0.06 * (t * 30.0).sin() * (1.0 - t / 0.5).max(0.0);
         let rise = 190.0 * t - 330.0 * t * t;
         let fade = (1.0 - (t - 0.8) / (POP_SECS - 0.8)).clamp(0.0, 1.0);
-        let size = (if pop.big { 44.0 } else { 34.0 }) * s * scale;
+        let size = (if pop.big { 58.0 } else { 46.0 }) * s * scale;
         let pos = base + Vec2::new(0.0, -rise * s);
         let col = with_alpha(pop.col, fade);
         // Hard drop shadow, then the number.
@@ -206,8 +206,8 @@ impl Readouts {
                 continue;
             }
             let shake = (t * 70.0).sin() * 3.0 * s * (1.0 - t / 0.35).max(0.0);
-            let sz = 15.0 * s * (1.6 - 0.6 * k);
-            let y = pos.y - size * 1.12 - i as f32 * 24.0 * s;
+            let sz = 19.0 * s * (1.6 - 0.6 * k);
+            let y = pos.y - size * 1.15 - i as f32 * 30.0 * s;
             let c = with_alpha(*c, fade);
             let w = txt.len() as f32 * sz * 0.5 + 22.0 * s;
             let r = Rect::from_center_size(Pos2::new(pos.x + shake, y), Vec2::new(w, sz * 1.3));
@@ -279,7 +279,7 @@ impl Readouts {
                 Align2::RIGHT_TOP,
                 txt,
                 FontId::monospace(8.0 * s),
-                if blink { with_alpha(col, 0.4) } else { col },
+                if blink { with_alpha(col, 0.55) } else { col },
             );
         }
     }
