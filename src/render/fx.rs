@@ -425,14 +425,16 @@ impl Fx {
         self.burst(at, face, 8, 0, [0.9, 0.7, 0.3]);
     }
 
-    /// Turn standing crosses so the crossbar spans across the view from
-    /// 'eye' (yaw only: the pillar stays vertical).
-    pub fn face_crosses(&mut self, eye: Vec3) {
+    /// Turn standing crosses so the crossbar (local Z) is parallel to the
+    /// image plane of a camera looking along 'fwd' (yaw only: the pillar
+    /// stays vertical), so the bar reads horizontal on screen.
+    pub fn face_crosses(&mut self, fwd: Vec3) {
+        let right = fwd.cross(Vec3::Y);
+        if right.length_squared() < 1e-6 {
+            return;
+        }
         for b in &mut self.blasts {
-            let d = glam::Vec2::new(eye.x - b.pos.x, eye.z - b.pos.z);
-            if d.length_squared() > 1e-4 {
-                b.rot = Quat::from_rotation_y((-d.y).atan2(d.x));
-            }
+            b.rot = Quat::from_rotation_y(right.x.atan2(right.z));
         }
     }
 

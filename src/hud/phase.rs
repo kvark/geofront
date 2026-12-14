@@ -30,11 +30,13 @@ pub struct Phases {
     dealt: u32,
     sync_peak: HashMap<u32, f32>,
     evas_at_start: usize,
+    /// A cut-in is on screen: the wipe waits (held and hidden).
+    busy: bool,
 }
 
 impl Phases {
     pub fn new() -> Self {
-        Self { last: None, wipe: None, end: None, dealt: 0, sync_peak: HashMap::new(), evas_at_start: 0 }
+        Self { last: None, wipe: None, end: None, dealt: 0, sync_peak: HashMap::new(), evas_at_start: 0, busy: false }
     }
 
     /// Damage from a strike; counted when a player unit dealt it.
@@ -44,7 +46,9 @@ impl Phases {
         }
     }
 
-    pub fn observe(&mut self, mission: &Mission, dt: f32) {
+    /// 'busy': a cut-in is on screen, so a pending wipe waits for it.
+    pub fn observe(&mut self, mission: &Mission, dt: f32, busy: bool) {
+        self.busy = busy;
         if self.evas_at_start == 0 {
             self.evas_at_start = mission.mechs.iter().filter(|m| m.team == Team::Player).count();
         }
@@ -59,7 +63,9 @@ impl Phases {
             self.wipe = None;
         }
         if let Some((_, _, age)) = &mut self.wipe {
-            *age += dt;
+            if !busy {
+                *age += dt;
+            }
             if *age > WIPE_SECS {
                 self.wipe = None;
             }
@@ -73,7 +79,7 @@ impl Phases {
 
     /// The phase wipe and turn flourish.
     pub fn show_wipe(&self, p: &Painter, view: Rect, s: f32) {
-        let Some((player, turn, age)) = self.wipe else {
+        let Some((player, turn, age)) = self.wipe.filter(|_| !self.busy) else {
             return;
         };
         let ease = |x: f32| 1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(3);
@@ -125,6 +131,16 @@ impl Phases {
         p.add(Shape::convex_polygon(hex, with_alpha(INK, fade), st(2.0 * s, with_alpha(AMBER, fade))));
         p.text(c + Vec2::new(0.0, -r * 0.55), Align2::CENTER_CENTER, "TURN", FontId::monospace(8.0 * s * (r / (30.0 * s))), with_alpha(AMBER, fade));
         slanted(p, c + Vec2::new(0.0, r * 0.12), &turn.to_string(), 26.0 * s * (r / (30.0 * s)), with_alpha(Color32::WHITE, fade), Align2::CENTER_CENTER);
+    }
+
+    /// A phase wipe is on screen.
+    pub fn wipe_visible(&self) -> bool {
+        !self.busy && self.wipe.is_some_and(|(_, _, age)| age > 0.0)
+    }
+
+    /// The result screen is up (or fading in).
+    pub fn result_visible(&self) -> bool {
+        self.end.is_some_and(|(_, age)| age > RESULT_DELAY)
     }
 
     /// Rank from turns, city damage and Evas lost; defeat is always C.
@@ -205,8 +221,11 @@ impl Phases {
             }
             // The pilot's Eva bust, ghosted at the slot's right end.
             if let (Some(art), Some(m)) = (art, mission.mechs.iter().find(|m| m.pilot_id == Some(pl.id))) {
-                let eh = bh * 0.8;
-                let er = Rect::from_min_size(Pos2::new(x0 + slot - 14.0 * s - eh * 260.0 / 230.0, br.max.y - eh), Vec2::new(eh * 260.0 / 230.0, eh));
+                // Right of the name / sync column (about 110 pt wide), never under it.
+                let ex = br.max.x + 122.0 * s;
+                let room = (x0 + slot - 10.0 * s - ex).max(0.0);
+                let eh = (bh * 0.8).min(room * 230.0 / 260.0);
+                let er = Rect::from_min_size(Pos2::new(ex, br.max.y - eh), Vec2::new(eh * 260.0 / 230.0, eh));
                 let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
                 p.image(art.eva(m.id).id(), er, uv, Color32::from_white_alpha((150.0 * a) as u8));
             }

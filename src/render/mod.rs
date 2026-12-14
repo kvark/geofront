@@ -541,9 +541,9 @@ impl Arena {
         self.fx.cross_pos()
     }
 
-    /// Face standing crosses toward the camera at 'eye'.
-    pub fn face_crosses(&mut self, eye: Vec3) {
-        self.fx.face_crosses(eye);
+    /// Face standing crosses square to a camera looking along 'fwd'.
+    pub fn face_crosses(&mut self, fwd: Vec3) {
+        self.fx.face_crosses(fwd);
     }
 
     pub fn camera_punch(&self) -> f32 {
@@ -1849,6 +1849,12 @@ impl CamSmoother {
     ) -> blade_engine::FrameCamera {
         let base = combat_rig(mission, selected_player, selected_enemy, impact_t, 0.0, view);
         let full = combat_rig(mission, selected_player, selected_enemy, impact_t, punch_t, view);
+        if view.cross.is_some() {
+            // Kill: a hard cut to the level cross framing (no damped glide,
+            // whose pitch on the way would shear the cross).
+            self.state = Some((base, Vec3::ZERO, Vec3::ZERO, 0.0));
+            return base.frame();
+        }
         let (mut cur, mut v_eye, mut v_focus, mut v_fov) = self.state.unwrap_or((base, Vec3::ZERO, Vec3::ZERO, 0.0));
         let dt = dt.clamp(0.0, 0.25);
         cur.eye = smooth_damp_vec(cur.eye, base.eye, &mut v_eye, 0.5, dt);
@@ -1964,7 +1970,7 @@ pub fn combat_rig(
         // lens when the street is too short to back off far enough.
         let top = c + Vec3::Y * 12.0;
         // Back off in whichever direction the open street allows the most
-        // room (the battle's own axis first), up to 24 m.
+        // room (the battle's own axis first), up to 40 m.
         let mut best = (f32::MIN, c);
         for i in 0..17 {
             let dir = if i == 0 {
@@ -1973,7 +1979,7 @@ pub fn combat_rig(
                 let t = std::f32::consts::TAU * i as f32 / 16.0;
                 Vec3::new(t.cos(), 0.0, t.sin())
             };
-            let e = clear_of_lamps(c, pull_into_street(c, c + dir * 24.0));
+            let e = clear_of_lamps(c, pull_into_street(c, c + dir * 40.0));
             let d = Vec2::new(e.x - c.x, e.z - c.z).length();
             if d > best.0 + 0.5 {
                 best = (d, e);
@@ -1986,10 +1992,10 @@ pub fn combat_rig(
         eye.y = top.y;
         // Fit the height and the arms (plus margin) in the window left of
         // the HUD, whichever needs the wider lens.
-        let fov_h = 2.0 * (15.5 / dh).atan();
+        let fov_h = 2.0 * (17.5 / dh).atan();
         let vis = (view.aspect * (1.0 - view.hud_frac)).max(0.5);
         let fov_w = 2.0 * ((6.5 / dh) / vis).atan();
-        let fov = fov_h.max(fov_w).clamp(1.0, 1.85);
+        let fov = fov_h.max(fov_w).clamp(1.0, 2.0);
         let reach = (fov * 0.5).tan() * view.aspect * (eye - top).length();
         let shift = side * (view.hud_frac * reach);
         return CamRig { eye: eye + shift * 0.35, focus: top + shift, fov };
