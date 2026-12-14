@@ -393,6 +393,17 @@ fn raster_fs(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
         if (draw_params.base_color_factor.a < 0.3) {
             lamp *= draw_params.base_color_factor.rgb;
         }
+        // Screen-door translucent lamps (overview traffic streaks): tint
+        // alpha 2 + opacity, the same Bayer pattern as the smoke.
+        if (draw_params.base_color_factor.a > 1.5) {
+            lamp *= draw_params.base_color_factor.rgb;
+            var bayer_l = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+            let lx = u32(input.clip_pos.x) & 3u;
+            let ly = u32(input.clip_pos.y) & 3u;
+            if (clamp(draw_params.base_color_factor.a - 2.0, 0.0, 1.0) <= (bayer_l[ly * 4u + lx] + 0.5) / 16.0) {
+                discard;
+            }
+        }
         return vec4<f32>(encode_surface_color(lamp / (lamp + vec3<f32>(1.0)), frame_params.settings.y > 0.5), 1.0);
     }
     let mr_sample = textureSample(metallic_roughness_tex, samp, input.uv);

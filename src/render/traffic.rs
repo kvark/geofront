@@ -117,24 +117,25 @@ fn build(engine: &mut blade_engine::Engine) -> Models {
     }
     let mut tg = geometry("car-tail", flat([3.4, 0.22, 0.14]), &tail);
     mark_unlit(&mut tg);
-    // Overview glow: a long warm streak ahead (headlights) and a short red
-    // one behind (tail), flat on the road so the elevated camera sees them.
+    // Overview glow: a thin warm headlight streak tapering ahead and a short
+    // red tail streak, flat on the road and screen-door translucent (tint
+    // alpha in tick), so they read as light on asphalt, not slabs.
     let mut ahead = Mesh::default();
     ahead.quad(
-        [Vec3::new(-1.0, 0.05, 0.3), Vec3::new(1.0, 0.05, 0.3), Vec3::new(2.4, 0.05, 10.0), Vec3::new(-2.4, 0.05, 10.0)],
+        [Vec3::new(-0.55, 0.05, 0.3), Vec3::new(0.55, 0.05, 0.3), Vec3::new(0.12, 0.05, 9.0), Vec3::new(-0.12, 0.05, 9.0)],
         Vec3::Y,
         Surf::Lamp,
         0.5,
     );
     let mut behind = Mesh::default();
     behind.quad(
-        [Vec3::new(-1.1, 0.05, -4.5), Vec3::new(1.1, 0.05, -4.5), Vec3::new(1.1, 0.05, -0.3), Vec3::new(-1.1, 0.05, -0.3)],
+        [Vec3::new(-0.15, 0.05, -3.5), Vec3::new(0.15, 0.05, -3.5), Vec3::new(0.6, 0.05, -0.3), Vec3::new(-0.6, 0.05, -0.3)],
         Vec3::Y,
         Surf::Lamp,
         0.5,
     );
     let mut glow = vec![
-        geometry("car-glow-head", flat([10.0, 7.2, 3.0]), &ahead),
+        geometry("car-glow-head", flat([12.0, 6.6, 2.2]), &ahead),
         geometry("car-glow-tail", flat([9.0, 0.6, 0.3]), &behind),
     ];
     glow.iter_mut().for_each(mark_unlit);
@@ -295,7 +296,8 @@ impl Traffic {
             engine.teleport_object(ht, xf(pos, rot));
             if let Some(&gh) = self.glows.get(i) {
                 engine.teleport_object(gh, xf(pos, rot));
-                engine.set_color_tint(gh, [1.0, 1.0, 1.0, TAG]);
+                // Warm, ~60% screen-door.
+                engine.set_color_tint(gh, [1.0, 0.9, 0.75, 2.6]);
             }
             let g = 0.55 + 1.5 * car.brake;
             engine.set_color_tint(ht, [g, g, g, TAG]);

@@ -1955,13 +1955,13 @@ pub fn combat_rig(
     // the focus distance, along the camera's right.
     if let Some(c) = view.cross {
         // Kill: frame the whole cross (24 m pillar) from down the street,
-        // low and looking up, keeping the eye in the open street; widen the
+        // high enough that the pillar stays upright, keeping the eye in the open street; widen the
         // lens when the street is too short to back off far enough.
         let top = c + Vec3::Y * 12.0;
         let want = c - along * 21.0 + side * 2.5;
         let mut eye = clear_of_lamps(c, pull_into_street(c, want));
         let dh = Vec2::new(eye.x - c.x, eye.z - c.z).length().max(4.0);
-        eye.y = 4.5;
+        eye.y = 9.0;
         let fov = (2.0 * (15.5 / dh).atan()).clamp(1.0, 1.75);
         let reach = (fov * 0.5).tan() * view.aspect * (eye - top).length();
         let shift = side * (view.hud_frac * reach);
