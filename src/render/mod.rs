@@ -541,6 +541,11 @@ impl Arena {
         self.fx.cross_pos()
     }
 
+    /// Face standing crosses toward the camera at 'eye'.
+    pub fn face_crosses(&mut self, eye: Vec3) {
+        self.fx.face_crosses(eye);
+    }
+
     pub fn camera_punch(&self) -> f32 {
         self.punch_t
     }
@@ -1958,9 +1963,24 @@ pub fn combat_rig(
         // level with its centre, keeping the eye in the open street; widen the
         // lens when the street is too short to back off far enough.
         let top = c + Vec3::Y * 12.0;
-        let want = c - along * 21.0 + side * 2.5;
-        let mut eye = clear_of_lamps(c, pull_into_street(c, want));
-        let dh = Vec2::new(eye.x - c.x, eye.z - c.z).length().max(4.0);
+        // Back off in whichever direction the open street allows the most
+        // room (the battle's own axis first), up to 24 m.
+        let mut best = (f32::MIN, c);
+        for i in 0..17 {
+            let dir = if i == 0 {
+                -along
+            } else {
+                let t = std::f32::consts::TAU * i as f32 / 16.0;
+                Vec3::new(t.cos(), 0.0, t.sin())
+            };
+            let e = clear_of_lamps(c, pull_into_street(c, c + dir * 24.0));
+            let d = Vec2::new(e.x - c.x, e.z - c.z).length();
+            if d > best.0 + 0.5 {
+                best = (d, e);
+            }
+        }
+        let mut eye = best.1;
+        let dh = best.0.max(4.0);
         // Eye level with the cross centre: no pitch, so verticals stay
         // vertical on screen (no lean), and no roll.
         eye.y = top.y;

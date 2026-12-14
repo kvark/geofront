@@ -425,6 +425,17 @@ impl Fx {
         self.burst(at, face, 8, 0, [0.9, 0.7, 0.3]);
     }
 
+    /// Turn standing crosses so the crossbar spans across the view from
+    /// 'eye' (yaw only: the pillar stays vertical).
+    pub fn face_crosses(&mut self, eye: Vec3) {
+        for b in &mut self.blasts {
+            let d = glam::Vec2::new(eye.x - b.pos.x, eye.z - b.pos.z);
+            if d.length_squared() > 1e-4 {
+                b.rot = Quat::from_rotation_y((-d.y).atan2(d.x));
+            }
+        }
+    }
+
     /// Base of the Angel death cross while one is on screen.
     pub fn cross_pos(&self) -> Option<Vec3> {
         self.blasts.first().map(|b| b.pos)
