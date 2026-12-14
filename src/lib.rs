@@ -837,8 +837,8 @@ impl Game {
                     render::CamView {
                         aspect: w / size.height.max(1) as f32,
                         hud_frac: (360.0 * self.window.scale_factor() as f32 / w).clamp(0.0, 0.5),
-                        // Pull back (negative) while an Angel cross stands.
-                        push_in: self.magi.push_in() - if self.arena.cross_active() { 1.0 } else { 0.0 },
+                        push_in: self.magi.push_in(),
+                        cross: self.arena.cross_pos(),
                     }
                 },
                 dt,
