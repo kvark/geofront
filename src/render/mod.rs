@@ -1970,7 +1970,7 @@ pub fn combat_rig(
         // lens when the street is too short to back off far enough.
         let top = c + Vec3::Y * 12.0;
         // Back off in whichever direction the open street allows the most
-        // room (the battle's own axis first), up to 24 m.
+        // room (the battle's own axis first), up to 40 m.
         let mut best = (f32::MIN, c);
         for i in 0..17 {
             let dir = if i == 0 {
@@ -1979,7 +1979,7 @@ pub fn combat_rig(
                 let t = std::f32::consts::TAU * i as f32 / 16.0;
                 Vec3::new(t.cos(), 0.0, t.sin())
             };
-            let e = clear_of_lamps(c, pull_into_street(c, c + dir * 24.0));
+            let e = clear_of_lamps(c, pull_into_street(c, c + dir * 40.0));
             let d = Vec2::new(e.x - c.x, e.z - c.z).length();
             // Skip lines of sight through a living unit: up close it fills
             // the lens with dithered armour.

@@ -154,6 +154,11 @@ impl Magi {
     }
 
     /// Remember the camera of the frame so world tags line up next frame.
+    /// The phase wipe is still to play: display-side hold on the enemy turn.
+    pub fn wipe_pending(&self, mission: &Mission) -> bool {
+        self.phases.wipe_pending(mission)
+    }
+
     /// Whether a death cross is on screen: the phase wipe waits for it.
     pub fn set_cross(&mut self, up: bool) {
         self.cross_up = up;
