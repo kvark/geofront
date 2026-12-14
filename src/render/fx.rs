@@ -424,8 +424,9 @@ impl Fx {
         self.burst(at, face, 8, 0, [0.9, 0.7, 0.3]);
     }
 
-    pub fn cross_active(&self) -> bool {
-        !self.blasts.is_empty()
+    /// Base of the Angel death cross while one is on screen.
+    pub fn cross_pos(&self) -> Option<Vec3> {
+        self.blasts.first().map(|b| b.pos)
     }
 
     /// Point lights for the cross blast (fit in the 8-light budget).

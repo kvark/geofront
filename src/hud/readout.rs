@@ -177,14 +177,14 @@ impl Readouts {
             self.diagram(p, view, m, s, clock);
         }
         for pop in self.pops.iter().filter(|q| q.delay <= 0.0) {
-            self.pop(p, pop, s, project);
+            self.pop(p, pop, s, project, view);
         }
         if let Some(c) = self.card.as_ref().filter(|c| c.delay <= 0.0) {
             self.card(p, view, c, s);
         }
     }
 
-    fn pop(&self, p: &Painter, pop: &Pop, s: f32, project: &dyn Fn(Vec3) -> Option<Pos2>) {
+    fn pop(&self, p: &Painter, pop: &Pop, s: f32, project: &dyn Fn(Vec3) -> Option<Pos2>, view: Rect) {
         let Some(base) = project(pop.world) else {
             return;
         };
@@ -195,7 +195,18 @@ impl Readouts {
         let fade = (1.0 - (t - 0.8) / (POP_SECS - 0.8)).clamp(0.0, 1.0);
         let size = (if pop.big { 58.0 } else { 46.0 }) * s * scale;
         // Left of the target: callout tags go up and to the right of the head.
-        let pos = base + Vec2::new(-90.0 * s, -rise * s);
+        // Left of the target (callout tags go up and right), but flipped to
+        // the right near the left edge or under the MAGI panel, then clamped
+        // on screen and below the panel.
+        let magi = Rect::from_min_size(view.min, Vec2::new(330.0 * s, 170.0 * s));
+        let left = base + Vec2::new(-90.0 * s, -rise * s);
+        let flip = left.x - 100.0 * s < view.min.x || magi.expand(100.0 * s).contains(left);
+        let mut pos = if flip { base + Vec2::new(90.0 * s, -rise * s) } else { left };
+        pos.x = pos.x.clamp(view.min.x + 100.0 * s, view.max.x - 100.0 * s);
+        pos.y = pos.y.clamp(view.min.y + 60.0 * s, view.max.y - 60.0 * s);
+        if magi.expand(100.0 * s).contains(pos) {
+            pos.y = magi.max.y + 100.0 * s;
+        }
         let col = with_alpha(pop.col, fade);
         // Hard drop shadow, then the number.
         slanted(p, pos + Vec2::new(3.0 * s, 3.0 * s), &pop.text, size, with_alpha(Color32::BLACK, fade * 0.9), Align2::CENTER_BOTTOM);

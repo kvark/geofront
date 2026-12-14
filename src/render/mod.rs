@@ -536,9 +536,9 @@ impl Arena {
         self.punch_t = self.punch_t.max(IMPACT_PUNCH_SECS * 1.35);
     }
 
-    /// An Angel death cross is on screen.
-    pub fn cross_active(&self) -> bool {
-        self.fx.cross_active()
+    /// Base of the Angel death cross while one is on screen.
+    pub fn cross_pos(&self) -> Option<Vec3> {
+        self.fx.cross_pos()
     }
 
     pub fn camera_punch(&self) -> f32 {
@@ -1708,11 +1708,13 @@ pub struct CamView {
     pub hud_frac: f32,
     /// 0..1 extra push toward the action during an attack cut-in.
     pub push_in: f32,
+    /// Base of a standing Angel death cross: frame all of it.
+    pub cross: Option<Vec3>,
 }
 
 impl Default for CamView {
     fn default() -> Self {
-        Self { aspect: 1100.0 / 720.0, hud_frac: 360.0 / 1100.0, push_in: 0.0 }
+        Self { aspect: 1100.0 / 720.0, hud_frac: 360.0 / 1100.0, push_in: 0.0, cross: None }
     }
 }
 
@@ -1933,13 +1935,11 @@ pub fn combat_rig(
     // stays in front of the camera. Punch is a sharp FOV/dolly jolt.
     // The cut-in push moves the eye toward the focus (staying in the street)
     // and narrows the lens; the camera smoother eases it back.
-    // Negative push pulls back and up so a standing Angel cross fits.
-    let push = view.push_in.clamp(-1.0, 1.0);
-    let lift = (-push).max(0.0) * 2.4;
+    let push = view.push_in.clamp(0.0, 1.0);
     let dist = (10.4 + radius * 0.28 - k * 1.6 - punch * 0.7).clamp(9.0, 14.2) - push * 3.4;
     let jolt = (punch_t * 53.0).sin() * punch * 0.24;
     let side_off = 1.6 - k * 0.2 + jolt;
-    let height = 3.1 - k * 0.2 + punch * 0.08 + lift;
+    let height = 3.1 - k * 0.2 + punch * 0.08;
     let fov = 1.1 + k * 0.12 + punch * 0.10 - push * 0.2;
 
     // Keep the eye in the open street (pulled toward the units when the
@@ -1953,6 +1953,25 @@ pub fn combat_rig(
     // Aim past the units so they sit in the visible part of the window
     // (left of the HUD): shift by the HUD's half width, in world units at
     // the focus distance, along the camera's right.
+    if let Some(c) = view.cross {
+        // Kill: frame the whole cross (24 m pillar) from down the street,
+        // high enough that the pillar stays upright, keeping the eye in the open street; widen the
+        // lens when the street is too short to back off far enough.
+        let top = c + Vec3::Y * 12.0;
+        let want = c - along * 21.0 + side * 2.5;
+        let mut eye = clear_of_lamps(c, pull_into_street(c, want));
+        let dh = Vec2::new(eye.x - c.x, eye.z - c.z).length().max(4.0);
+        eye.y = 9.0;
+        // Fit the height and the arms (plus margin) in the window left of
+        // the HUD, whichever needs the wider lens.
+        let fov_h = 2.0 * (15.5 / dh).atan();
+        let vis = (view.aspect * (1.0 - view.hud_frac)).max(0.5);
+        let fov_w = 2.0 * ((6.5 / dh) / vis).atan();
+        let fov = fov_h.max(fov_w).clamp(1.0, 1.85);
+        let reach = (fov * 0.5).tan() * view.aspect * (eye - top).length();
+        let shift = side * (view.hud_frac * reach);
+        return CamRig { eye: eye + shift * 0.35, focus: top + shift, fov };
+    }
     let reach = (fov * 0.5).tan() * view.aspect * (eye - focus).length();
     let shift = side * (view.hud_frac * reach);
     CamRig { eye: eye + shift * 0.35, focus: focus + shift + Vec3::Y * (0.2 + k * 0.4), fov }
