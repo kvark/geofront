@@ -217,6 +217,11 @@ impl Magi {
         if self.emergency_on {
             self.emergency_strip(painter, view_rect, s);
         }
+        self.cutin.show(painter, view_rect, s, self.art.as_ref());
+        let unit = mission.mech(player);
+        let project = |w: Vec3| self.project(screen, w);
+        self.readouts.show(painter, view_rect, s, &project, unit, self.clock);
+        // Banners last, so damage numbers never sit on top of them.
         let banner = match self.forced {
             Some(b) => Some((b, 1.0, 2.0)),
             None if self.emergency_t > 0.0 => {
@@ -230,10 +235,6 @@ impl Magi {
         if let Some((b, left, age)) = banner.filter(|(b, _, _)| *b != Banner::Off) {
             self.banner(painter, view_rect, b, left, age, angels, s);
         }
-        self.cutin.show(painter, view_rect, s, self.art.as_ref());
-        let unit = mission.mech(player);
-        let project = |w: Vec3| self.project(screen, w);
-        self.readouts.show(painter, view_rect, s, &project, unit, self.clock);
     }
 
     /// Project a world point to screen points (full window, since the 3D

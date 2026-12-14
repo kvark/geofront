@@ -1962,7 +1962,12 @@ pub fn combat_rig(
         let mut eye = clear_of_lamps(c, pull_into_street(c, want));
         let dh = Vec2::new(eye.x - c.x, eye.z - c.z).length().max(4.0);
         eye.y = 9.0;
-        let fov = (2.0 * (15.5 / dh).atan()).clamp(1.0, 1.75);
+        // Fit the height and the arms (plus margin) in the window left of
+        // the HUD, whichever needs the wider lens.
+        let fov_h = 2.0 * (15.5 / dh).atan();
+        let vis = (view.aspect * (1.0 - view.hud_frac)).max(0.5);
+        let fov_w = 2.0 * ((6.5 / dh) / vis).atan();
+        let fov = fov_h.max(fov_w).clamp(1.0, 1.85);
         let reach = (fov * 0.5).tan() * view.aspect * (eye - top).length();
         let shift = side * (view.hud_frac * reach);
         return CamRig { eye: eye + shift * 0.35, focus: top + shift, fov };
