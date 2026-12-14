@@ -2007,11 +2007,13 @@ pub fn combat_rig(
         let fov_w = 2.0 * ((6.5 / dh) / vis).atan();
         if fov_h.max(fov_w) > 2.0 {
             // Street too short to back off: stay at the street's end and rise
-            // 6 m, pitching down a little to fit the whole cross. The pillar sits on the screen's vertical centre
+            // (the least that fits the whole cross in a comfortable lens),
+            // pitching down. The pillar sits on the screen's vertical centre
             // line (no sideways HUD shift), so it stays vertical on screen.
             let back = Vec3::new(eye.x - c.x, 0.0, eye.z - c.z).normalize_or_zero();
             let d = dh;
-            let rise = 18.0;
+            let span = |r: f32| ((r + 1.0) / d).atan() - ((r - 25.0) / d).atan();
+            let rise = (18..=40).map(|r| r as f32).find(|&r| span(r) * 1.1 <= 1.6).unwrap_or(40.0);
             let eye = Vec3::new(c.x, c.y + rise, c.z) + back * d;
             let a_top = ((rise - 25.0) / d).atan();
             let a_base = ((rise + 1.0) / d).atan();
