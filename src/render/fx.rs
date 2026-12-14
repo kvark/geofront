@@ -22,6 +22,10 @@ use crate::procgen::{Mesh, Rng, Surf};
 /// Tint alpha that tells raster.wgsl to scale a flat-emissive draw by its
 /// tint (other draws use 1.0, Angels 0.5).
 pub const FX_TAG: f32 = 0.2;
+/// Like FX_TAG, but tone-mapped hue-preserving (raster.wgsl) so a saturated
+/// emissive stays saturated. 4 + opacity is the screen-door form.
+pub const FX_SAT_TAG: f32 = 0.25;
+const FX_SAT_DITHER: f32 = 4.0;
 const HIDE: Vec3 = Vec3::new(0.0, -500.0, 0.0);
 
 const PUFF_R: [f32; 4] = [0.35, 0.62, 0.95, 1.35];
@@ -183,8 +187,8 @@ fn build_models(engine: &mut blade_engine::Engine) -> Vec<ModelHandle> {
     // proud of it (two objects, so the core can burn white while the rim
     // keeps its colour). The bar sits high and is slimmer than the shaft.
     let mut m = Mesh::default();
-    m.cuboid(Vec3::new(-0.06, 0.0, -SHAFT_HALF), Vec3::new(0.06, PILLAR_H, SHAFT_HALF), Surf::Lamp, 0.5);
-    m.cuboid(Vec3::new(-0.06, BAR_Y - BAR_THICK, -BAR_HALF), Vec3::new(0.06, BAR_Y + BAR_THICK, BAR_HALF), Surf::Lamp, 0.5);
+    m.cuboid(Vec3::new(-0.25, 0.0, -SHAFT_HALF), Vec3::new(0.25, PILLAR_H, SHAFT_HALF), Surf::Lamp, 0.5);
+    m.cuboid(Vec3::new(-0.25, BAR_Y - BAR_THICK, -BAR_HALF), Vec3::new(0.25, BAR_Y + BAR_THICK, BAR_HALF), Surf::Lamp, 0.5);
     // Bright yellow-orange body (a dark red edge plate behind it, CrossEdge,
     // makes it pop against the dusk).
     add(engine, "fx-cross", glow([9.0, 3.4, 0.7]), m);
@@ -194,14 +198,14 @@ fn build_models(engine: &mut blade_engine::Engine) -> Vec<ModelHandle> {
         add(engine, &format!("fx-blink-{i}"), glow([7.0, 0.35, 0.18]), m);
     }
     let mut m = Mesh::default();
-    m.cuboid(Vec3::new(-0.1, 0.0, -0.22), Vec3::new(0.1, PILLAR_H + 0.4, 0.22), Surf::Lamp, 0.5);
-    m.cuboid(Vec3::new(-0.1, BAR_Y - 0.22, -BAR_HALF - 0.2), Vec3::new(0.1, BAR_Y + 0.22, BAR_HALF + 0.2), Surf::Lamp, 0.5);
+    m.cuboid(Vec3::new(-0.34, 0.0, -0.22), Vec3::new(0.34, PILLAR_H + 0.4, 0.22), Surf::Lamp, 0.5);
+    m.cuboid(Vec3::new(-0.34, BAR_Y - 0.22, -BAR_HALF - 0.2), Vec3::new(0.34, BAR_Y + 0.22, BAR_HALF + 0.2), Surf::Lamp, 0.5);
     add(engine, "fx-cross-core", glow([30.0, 26.0, 22.0]), m);
     let mut m = Mesh::default();
     m.sphere(Vec3::ZERO, 1.5, 5, 8, Surf::Lamp, 0.5);
     add(engine, "fx-flash", glow([14.0, 10.0, 8.0]), m);
     // Glow halos: flat plates around the cross, drawn screen-door translucent
-    // (tint alpha 2 + opacity, see raster.wgsl): a wide faint one, a tight one.
+    // (tint alpha 4 + opacity, saturated; see raster.wgsl): a wide faint one, a tight one.
     for (i, (sh, bh, bt)) in [(3.4f32, 8.6f32, 3.4f32), (1.9, 6.6, 1.9)].into_iter().enumerate() {
         let mut m = Mesh::default();
         m.cuboid(Vec3::new(-0.02, -0.5, -sh), Vec3::new(0.02, PILLAR_H + sh * 0.6, sh), Surf::Lamp, 0.5);
@@ -642,7 +646,7 @@ impl Fx {
             let flick = 1.0 + 0.12 * (a * 47.0).sin();
             let heat = if a < 1.5 { 1.0 } else { 1.0 - (a - 1.5) / (BLAST_SECS - 1.5) };
             let q = flick * heat + 0.15;
-            let rim = [q, q, q * 1.1, FX_TAG];
+            let rim = [q, q, q, FX_SAT_TAG];
             self.place(engine, Shape::Cross, b.pos + Vec3::Y * y, b.rot, rim);
             let w = (1.15 * flick * heat + 0.15).max(0.0);
             self.place(engine, Shape::CrossCore, b.pos + Vec3::Y * y, b.rot, [w, w * 0.96, w * 0.92, FX_TAG]);
@@ -650,9 +654,9 @@ impl Fx {
             self.place(engine, Shape::CrossEdge, b.pos + Vec3::Y * y, b.rot, [e, e, e, FX_TAG]);
             // Glow halos and the faint light shaft: screen-door translucent.
             let op = heat.clamp(0.0, 1.0);
-            self.place(engine, Shape::CrossHalo(0), b.pos + Vec3::Y * y, b.rot, [1.0, 1.0, 1.0, 2.0 + 0.2 * op]);
-            self.place(engine, Shape::CrossHalo(1), b.pos + Vec3::Y * y, b.rot, [1.0, 1.0, 1.0, 2.0 + 0.4 * op]);
-            self.place(engine, Shape::CrossShaft, b.pos + Vec3::Y * y, b.rot, [1.0, 1.0, 1.0, 2.0 + 0.1 * op]);
+            self.place(engine, Shape::CrossHalo(0), b.pos + Vec3::Y * y, b.rot, [1.0, 1.0, 1.0, FX_SAT_DITHER + 0.2 * op]);
+            self.place(engine, Shape::CrossHalo(1), b.pos + Vec3::Y * y, b.rot, [1.0, 1.0, 1.0, FX_SAT_DITHER + 0.4 * op]);
+            self.place(engine, Shape::CrossShaft, b.pos + Vec3::Y * y, b.rot, [1.0, 1.0, 1.0, FX_SAT_DITHER + 0.1 * op]);
             if a < 0.3 {
                 let k = a / 0.3;
                 let f = (1.0 - k) * (1.0 - k) * 1.1 + 0.05;
@@ -754,6 +758,11 @@ impl Fx {
             let wreck_age = st.wreck_age;
             vis.rig.set_damage(lost, ease);
             let angel = vis.alien.is_some();
+            if angel && !locked && !warm {
+                // Search the kill shot's vantage a slice per frame while the
+                // Angel lives, so its cut finds the answer ready.
+                super::skyline::prewarm(pos, Vec3::ZERO);
+            }
             if new_blast && !warm {
                 if angel {
                     self.blasts.push(Timed { pos, rot: Quat::IDENTITY, age: 0.0 });

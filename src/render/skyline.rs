@@ -8,7 +8,7 @@
 
 use std::cell::RefCell;
 
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 use log::info;
 
 use crate::procgen::skyline::{self as pg, LayerSet, MatSpec, PopupSpec};
@@ -119,12 +119,26 @@ struct HeightMap {
     half: f32,
     n: usize,
     h: Vec<f32>,
+    /// 'h' eroded by a metre (min over the cell and its four neighbours),
+    /// precomputed so sight tests are one lookup per step.
+    er: Vec<f32>,
 }
 
 const HM_HALF: f32 = 300.0;
 
 impl HeightMap {
     fn build() -> Option<Self> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let t0 = std::time::Instant::now();
+        let built = Self::build_inner();
+        #[cfg(not(target_arch = "wasm32"))]
+        if built.is_some() {
+            info!("height map built in {:?}", t0.elapsed());
+        }
+        built
+    }
+
+    fn build_inner() -> Option<Self> {
         MODELS.with(|cell| {
             let cache = cell.borrow();
             let (sky, _) = cache.as_ref()?;
@@ -180,17 +194,25 @@ impl HeightMap {
                     }
                 }
             }
-            Some(Self { half: HM_HALF, n, h })
+            let mut er = h.clone();
+            for z in 1..n - 1 {
+                for x in 1..n - 1 {
+                    let i = z * n + x;
+                    er[i] = h[i].min(h[i - 1]).min(h[i + 1]).min(h[i - n]).min(h[i + n]);
+                }
+            }
+            Some(Self { half: HM_HALF, n, h, er })
         })
     }
 
     /// Lowest height within a metre: drops slivers, pylons and the 1 m
     /// rounding of cell footprints, keeps real tower walls.
     fn eroded(&self, x: f32, z: f32) -> f32 {
-        [(0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)]
-            .iter()
-            .map(|(dx, dz)| self.at(x + dx, z + dz))
-            .fold(f32::MAX, f32::min)
+        let (fx, fz) = (x + self.half, z + self.half);
+        if fx < 0.0 || fz < 0.0 || fx >= self.n as f32 || fz >= self.n as f32 {
+            return 0.0;
+        }
+        self.er[fz as usize * self.n + fx as usize]
     }
 
     fn at(&self, x: f32, z: f32) -> f32 {
@@ -216,156 +238,307 @@ fn with_heights<R>(f: impl FnOnce(&HeightMap) -> R) -> Option<R> {
     })
 }
 
-/// The eye is inside a building, or has a wall within a few metres (a lens
-/// that near a facade shows only windows).
-pub fn inside_city(p: Vec3) -> bool {
-    with_heights(|m| {
-        if m.at(p.x, p.z) >= p.y {
+impl HeightMap {
+    fn inside(&self, p: Vec3) -> bool {
+        if self.at(p.x, p.z) >= p.y {
             return true;
         }
         (0..8).any(|i| {
             let a = std::f32::consts::TAU * i as f32 / 8.0;
-            m.at(p.x + a.cos() * 6.0, p.z + a.sin() * 6.0) >= p.y
+            self.at(p.x + a.cos() * 6.0, p.z + a.sin() * 6.0) >= p.y
         })
-    })
-    .unwrap_or(false)
-}
+    }
 
-/// Nothing solid between 'eye' and 'target'.
-pub fn sight_clear(eye: Vec3, target: Vec3) -> bool {
-    with_heights(|m| {
+    fn sight_clear(&self, eye: Vec3, target: Vec3) -> bool {
         let d = target - eye;
         let len = d.length();
         let steps = (len / 1.5) as usize;
         // Stop short of the target so the cross's own street (and the
         // towers lining it) never count against the view.
         (1..steps).all(|i| {
-            let t = i as f32 / steps as f32;
-            let p = eye + d * t;
-            p.y > m.eroded(p.x, p.z) || (target - p).length() < 4.0
+            let p = eye + d * (i as f32 / steps as f32);
+            p.y > self.eroded(p.x, p.z) || (target - p).length() < 4.0
         })
-    })
-    .unwrap_or(true)
+    }
 }
 
-thread_local! {
-    static ESTABLISH: std::cell::Cell<Option<([u32; 2], Option<Vec3>)>> = const { std::cell::Cell::new(None) };
-}
+/// Eye heights and distances the vantage search tries, and its directions.
+const EYE_HEIGHTS: [f32; 12] = [14.0, 17.0, 20.0, 24.0, 28.0, 32.0, 38.0, 44.0, 50.0, 56.0, 62.0, 70.0];
+const EYE_DISTS: [f32; 12] = [60.0, 75.0, 90.0, 110.0, 130.0, 150.0, 170.0, 190.0, 210.0, 230.0, 250.0, 270.0];
+const EYE_DIRS: usize = 48;
+const TOP_K: usize = 24;
+const PER_TIER: usize = EYE_HEIGHTS.len() * EYE_DISTS.len() * EYE_DIRS;
+/// Pitch limit (tan 15 deg) and the sight-line clearance needed (of 15). The
+/// second pass relaxes the clearance, never the pitch.
+const TIERS: [(f32, usize); 2] = [(0.26, 13), (0.26, 10)];
 
 /// Height of the cross's visual centre above its base, and the pillar height
 /// the shot frames (see render/fx.rs PILLAR_H).
 const CROSS_MID: f32 = 12.0;
-pub const CROSS_FRAME_H: f32 = 23.5;
+pub const CROSS_FRAME_H: f32 = 22.0;
 
-/// A far vantage for the kill's establishing shot of the cross at 'c': a
-/// normal-lens view at a pitch of 15 degrees or less, outside the street, not
-/// inside or beside a tower, with a fan of clear sight lines to the cross
-/// (nothing between the lens and it) and, when the city allows, sky behind
-/// it. Directions nearest 'prefer' (the street's axis) win ties. Cached per
-/// cross.
-pub fn establishing_eye(c: Vec3, prefer: Vec3) -> Option<Vec3> {
-    let key = [c.x.to_bits(), c.z.to_bits()];
-    if let Some((k, v)) = ESTABLISH.with(|e| e.get()) {
-        if k == key {
-            return v;
-        }
+/// A vantage search that can run a slice at a time: the render loop warms it
+/// up for each living Angel, so the kill's cut finds the answer cached.
+struct Search {
+    c: Vec3,
+    prefer: Vec3,
+    i: usize,
+    /// The best few vantages, apart from each other, best first.
+    top: Vec<(f32, Vec3)>,
+    tried: usize,
+    spent_ms: f32,
+    worst_ms: f32,
+}
+
+impl Search {
+    fn new(c: Vec3, prefer: Vec3) -> Self {
+        Self { c, prefer: prefer.normalize_or_zero(), i: 0, top: Vec::new(), tried: 0, spent_ms: 0.0, worst_ms: 0.0 }
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    let t0 = std::time::Instant::now();
-    let p = prefer.normalize_or_zero();
-    let mid = c + Vec3::Y * CROSS_MID;
-    let dirs: Vec<Vec3> = (0..48)
-        .map(|i| {
-            let a = std::f32::consts::TAU * i as f32 / 48.0;
-            Vec3::new(a.cos(), 0.0, a.sin())
-        })
-        .collect();
-    let mut found: Option<(f32, Vec3)> = None;
-    let mut tried = 0;
-    // Pitch limit (tan): 15 deg first; steeper only if towers leave nothing.
-    for limit in [0.268f32, 0.31, 0.37] {
-        for h in [20.0f32, 26.0, 32.0, 38.0, 44.0, 50.0, 56.0, 62.0] {
-            for dist in [70.0f32, 90.0, 110.0, 130.0, 150.0, 170.0, 190.0, 210.0, 230.0] {
-                for d in &dirs {
-                    let eye = Vec3::new(c.x + d.x * dist, h, c.z + d.z * dist);
-                    if (h - mid.y) / dist > limit {
-                        continue;
-                    }
-                    let len = (eye - mid).length();
-                    let fov = 2.0 * (CROSS_FRAME_H / len).atan();
-                    if !(0.2..=0.7).contains(&fov) || inside_city(eye) {
-                        continue;
-                    }
-                    // Centre lines first (cheap), then the fan across the view.
-                    if ![2.0f32, 12.0, 24.0].iter().all(|y| sight_clear(eye, c + Vec3::Y * *y)) {
-                        continue;
-                    }
-                    tried += 1;
-                    let side = Vec3::new(c.x - eye.x, 0.0, c.z - eye.z).normalize_or_zero().cross(Vec3::Y);
-                    let mut clear = 0;
-                    for lat in [-6.0f32, -3.0, 0.0, 3.0, 6.0] {
-                        for y in [2.0f32, 12.0, 24.0] {
-                            if sight_clear(eye, c + side * lat + Vec3::Y * y) {
-                                clear += 1;
-                            }
-                        }
-                    }
-                    if clear < 13 {
-                        continue;
-                    }
-                    let (margin, sky) = with_heights(|m| {
-                        // How far above the rooftops the lens looks across the
-                        // first three quarters of the way, to the cross's top
-                        // and to either side of it.
-                        let (mut blocked, mut total) = (0usize, 0usize);
-                        for lat in [-24.0f32, -12.0, 0.0, 12.0, 24.0] {
-                            let to = c + side * lat + Vec3::Y * 10.0;
-                            let n = ((to - eye).length() / 2.0) as usize;
-                            for i in 1..(n * 3 / 4).max(2) {
-                                let q = eye + (to - eye) * (i as f32 / n as f32);
-                                total += 1;
-                                if q.y - m.eroded(q.x, q.z) < 3.0 {
-                                    blocked += 1;
-                                }
-                            }
-                        }
-                        // Sky behind the cross: the sight line through its upper
-                        // arm, carried on past it, clears the far towers.
-                        let dir = (c + Vec3::Y * 20.0 - eye).normalize_or_zero();
-                        let t0 = (c + Vec3::Y * 20.0 - eye).length();
-                        let (mut sky, mut n) = (0, 0);
-                        for i in 0..60 {
-                            let q = eye + dir * (t0 + 6.0 + i as f32 * 4.0);
-                            n += 1;
-                            if q.y > m.eroded(q.x, q.z) + 1.0 && q.y > 0.0 {
-                                sky += 1;
-                            }
-                        }
-                        (blocked as f32 / total.max(1) as f32, sky as f32 / n as f32)
-                    })
-                    .unwrap_or((0.0, 0.0));
-                    let score = clear as f32 * 4.0 + -margin * 150.0 + sky * 60.0 + d.dot(p) * 6.0 - (len - 120.0).abs() * 0.04;
-                    if found.map_or(true, |(s, _)| score > s) {
-                        found = Some((score, eye));
+
+    /// Examine up to 'n' candidates; true when the search is over.
+    fn step(&mut self, m: &HeightMap, n: usize, budget_ms: f32) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let t0 = std::time::Instant::now();
+        let mut done = false;
+        for _ in 0..n {
+            #[cfg(not(target_arch = "wasm32"))]
+            if t0.elapsed().as_secs_f32() * 1000.0 > budget_ms {
+                break;
+            }
+            #[cfg(target_arch = "wasm32")]
+            let _ = budget_ms;
+            if self.i >= PER_TIER * TIERS.len() || (self.i > 0 && self.i % PER_TIER == 0 && !self.top.is_empty()) {
+                done = true;
+                break;
+            }
+            let (tier, j) = (self.i / PER_TIER, self.i % PER_TIER);
+            self.i += 1;
+            let h = EYE_HEIGHTS[j / (EYE_DIRS * EYE_DISTS.len())];
+            let dist = EYE_DISTS[(j / EYE_DIRS) % EYE_DISTS.len()];
+            let a = std::f32::consts::TAU * (j % EYE_DIRS) as f32 / EYE_DIRS as f32;
+            self.eval(m, TIERS[tier], h, dist, Vec3::new(a.cos(), 0.0, a.sin()));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let ms = t0.elapsed().as_secs_f32() * 1000.0;
+            self.spent_ms += ms;
+            self.worst_ms = self.worst_ms.max(ms);
+        }
+        done
+    }
+
+    fn eval(&mut self, m: &HeightMap, (limit, need): (f32, usize), h: f32, dist: f32, d: Vec3) {
+        let c = self.c;
+        let mid = c + Vec3::Y * CROSS_MID;
+        let eye = Vec3::new(c.x + d.x * dist, h, c.z + d.z * dist);
+        if (h - mid.y) / dist > limit {
+            return;
+        }
+        let len = (eye - mid).length();
+        let fov = 2.0 * (CROSS_FRAME_H / len).atan();
+        if !(0.14..=0.7).contains(&fov) || m.inside(eye) {
+            return;
+        }
+        // Centre lines first (cheap), then the fan across the view.
+        if ![12.0f32, 2.0, 24.0].iter().all(|y| m.sight_clear(eye, c + Vec3::Y * *y)) {
+            return;
+        }
+        self.tried += 1;
+        let side = Vec3::new(c.x - eye.x, 0.0, c.z - eye.z).normalize_or_zero().cross(Vec3::Y);
+        let (mut clear, mut base) = (0, 0);
+        for lat in [-6.0f32, -3.0, 0.0, 3.0, 6.0] {
+            for y in [2.0f32, 12.0, 24.0] {
+                if m.sight_clear(eye, c + side * lat + Vec3::Y * y) {
+                    clear += 1;
+                    if y < 3.0 {
+                        base += 1;
                     }
                 }
             }
         }
-        if found.is_some() {
-            info!("establishing_eye: pitch limit {limit}, {tried} candidates");
-            break;
+        if clear < need {
+            return;
         }
+        // How far above the rooftops the lens looks across the first three
+        // quarters of the way, to the cross's top and to either side of it.
+        let (mut blocked, mut total) = (0usize, 0usize);
+        for lat in [-36.0f32, -24.0, -12.0, 0.0, 12.0, 24.0, 36.0] {
+            let to = c + side * lat + Vec3::Y * 10.0;
+            let n = ((to - eye).length() / 2.0) as usize;
+            for i in 1..(n * 3 / 4).max(2) {
+                let q = eye + (to - eye) * (i as f32 / n as f32);
+                total += 1;
+                if q.y - m.eroded(q.x, q.z) < 3.0 {
+                    blocked += 1;
+                }
+            }
+        }
+        let margin = blocked as f32 / total.max(1) as f32;
+        // Foreground crowding: rays across the whole frame (the lens is fitted
+        // to the cross, aspect about 1), counting those that strike a tower
+        // within the nearer half of the way. Towers hugging either side of
+        // the cross show up here; the cross's own street does not.
+        let fwd = (mid - eye).normalize_or_zero();
+        let right = fwd.cross(Vec3::Y).normalize_or_zero();
+        let up = right.cross(fwd);
+        let half = (fov * 0.5).tan();
+        let (mut near, mut rays) = (0usize, 0usize);
+        for iu in -4..=4 {
+            for iv in -3..=3 {
+                let dir = (fwd + right * (iu as f32 / 4.0 * half * 1.05) + up * (iv as f32 / 3.0 * half)).normalize_or_zero();
+                rays += 1;
+                let mut t = 2.0;
+                while t < len * 0.55 {
+                    let q = eye + dir * t;
+                    if q.y < m.eroded(q.x, q.z) {
+                        near += 1;
+                        break;
+                    }
+                    t += 2.0;
+                }
+            }
+        }
+        let crowd = near as f32 / rays as f32;
+        // Sky behind the cross: the sight line through its upper arm, carried
+        // on past it, clears the far towers.
+        let dir = (c + Vec3::Y * 20.0 - eye).normalize_or_zero();
+        let t0 = (c + Vec3::Y * 20.0 - eye).length();
+        let mut sky = 0;
+        for i in 0..60 {
+            let q = eye + dir * (t0 + 6.0 + i as f32 * 4.0);
+            if q.y > m.eroded(q.x, q.z) + 1.0 && q.y > 0.0 {
+                sky += 1;
+            }
+        }
+        let sky = sky as f32 / 60.0;
+        let score = clear as f32 * 4.0 + base as f32 * 10.0 - margin * 150.0 - crowd * 260.0 + sky * 60.0 + d.dot(self.prefer) * 6.0 - (len - 120.0).abs() * 0.04;
+        // Keep the best few, one per neighbourhood.
+        if let Some(near) = self.top.iter().position(|(_, e)| (*e - eye).length() < 15.0) {
+            if self.top[near].0 >= score {
+                return;
+            }
+            self.top.remove(near);
+        }
+        let at = self.top.iter().position(|(s, _)| *s < score).unwrap_or(self.top.len());
+        self.top.insert(at, (score, eye));
+        self.top.truncate(TOP_K);
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    info!("establishing_eye search took {:?}", t0.elapsed());
-    let eye = found.map(|(_, e)| e);
-    info!("establishing_eye: cross {c:?} -> {eye:?}");
-    ESTABLISH.with(|e| e.set(Some((key, eye))));
+}
+
+type Candidates = Vec<(f32, Vec3)>;
+
+thread_local! {
+    /// Finished searches: cross position -> its best vantages (empty: none clear).
+    static ESTABLISH: RefCell<Vec<(Vec3, Candidates)>> = const { RefCell::new(Vec::new()) };
+    static SEARCH: RefCell<Option<Search>> = const { RefCell::new(None) };
+    /// The vantage chosen for a cross with its Evas where they stood.
+    static PICKS: RefCell<Vec<(Vec3, Vec3, Option<Vec3>)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn cached(c: Vec3) -> Option<Candidates> {
+    ESTABLISH.with(|e| e.borrow().iter().find(|(k, _)| (*k - c).length() < 1.5).map(|(_, v)| v.clone()))
+}
+
+fn finish(s: Search) -> Candidates {
+    info!(
+        "establishing_eye: cross {:?}: {} candidates scored, {} kept; search {:.1} ms total, longest slice {:.1} ms",
+        s.c,
+        s.tried,
+        s.top.len(),
+        s.spent_ms,
+        s.worst_ms
+    );
+    ESTABLISH.with(|e| {
+        let mut e = e.borrow_mut();
+        if e.len() >= 8 {
+            e.remove(0);
+        }
+        e.push((s.c, s.top.clone()));
+    });
+    s.top
+}
+
+/// Warm the vantage for a cross that may come at 'c' (a living Angel): a
+/// small slice of the search per call, nothing once it is cached.
+pub fn prewarm(c: Vec3, prefer: Vec3) {
+    if cached(c).is_some() {
+        return;
+    }
+    let done = with_heights(|m| {
+        SEARCH.with(|s| {
+            let mut s = s.borrow_mut();
+            let search = s.get_or_insert_with(|| Search::new(c, prefer));
+            if search.step(m, if cfg!(target_arch = "wasm32") { 40 } else { 100_000 }, 1.5) {
+                s.take()
+            } else {
+                None
+            }
+        })
+    })
+    .flatten();
+    if let Some(search) = done {
+        finish(search);
+    }
+}
+
+/// A far vantage for the kill's establishing shot of the cross at 'c': a
+/// lens at a pitch of 15 degrees or less, outside the street, not inside or
+/// beside a tower, with clear sight lines to the cross and its base, little
+/// foreground crowding and, when the city allows, sky behind it. The search
+/// ('prewarm' does it a slice per frame while the Angel lives) keeps the best
+/// few; the pick among them also wants the Evas ('units', the Evas' ground
+/// positions) in sight, for scale and story. Chosen once per cross.
+pub fn establishing_eye(c: Vec3, prefer: Vec3, units: &[Vec3]) -> Option<Vec3> {
+    let ukey = units.iter().fold(Vec3::ZERO, |a, u| a + (*u * 2.0).round());
+    if let Some(p) = PICKS.with(|p| p.borrow().iter().find(|(k, u, _)| (*k - c).length() < 1.5 && *u == ukey).map(|(_, _, e)| *e)) {
+        return p;
+    }
+    let list = cached(c).unwrap_or_else(|| {
+        let pending = SEARCH.with(|s| s.borrow_mut().take_if(|s| (s.c - c).length() < 1.5));
+        let mut search = pending.unwrap_or_else(|| Search::new(c, prefer));
+        let _ = with_heights(|m| while !search.step(m, usize::MAX, f32::MAX) {});
+        finish(search)
+    });
+    let pick = with_heights(|m| {
+        list.iter()
+            .map(|&(score, eye)| {
+                let seen: f32 = units
+                    .iter()
+                    .map(|u| {
+                        let low = m.sight_clear(eye, *u + Vec3::Y * 2.5);
+                        let high = m.sight_clear(eye, *u + Vec3::Y * 6.0);
+                        (low as u8 + high as u8) as f32 * 0.5
+                    })
+                    .sum();
+                (score + seen * 70.0, eye, seen)
+            })
+            .inspect(|(s, e, seen)| log::debug!("  candidate {e:?} score {s:.0} evas seen {seen}"))
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+    })
+    .flatten();
+    let eye = pick.map(|(_, e, _)| e);
+    let pitch = eye.map(|e| ((e.y - c.y - CROSS_MID) / Vec2::new(e.x - c.x, e.z - c.z).length()).atan().to_degrees());
+    info!("establishing_eye: cross {c:?} with Evas {units:?} -> {eye:?}, pitch {pitch:?} deg");
+    PICKS.with(|p| {
+        let mut p = p.borrow_mut();
+        if p.len() >= 16 {
+            p.remove(0);
+        }
+        p.push((c, ukey, eye));
+    });
     eye
 }
 
 impl Skyline {
     pub fn spawn(engine: &mut blade_engine::Engine) -> Self {
+        let sky = Self::spawn_models(engine);
+        // Height map for the kill shot's vantage search, built now (mission
+        // load) so the first kill doesn't pay for it.
+        let _ = with_heights(|_| ());
+        sky
+    }
+
+    fn spawn_models(engine: &mut blade_engine::Engine) -> Self {
         MODELS.with(|cell| {
             let mut cache = cell.borrow_mut();
             if cache.is_none() {
