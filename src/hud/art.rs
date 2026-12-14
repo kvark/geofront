@@ -63,12 +63,21 @@ fn sd_poly(p: Vec2, pts: &[Vec2]) -> f32 {
 struct Canvas {
     w: usize,
     h: usize,
+    /// Supersampling: shapes are given in design pixels, the canvas is
+    /// 'ss' times larger.
+    ss: f32,
     px: Vec<[f32; 4]>,
 }
 
 impl Canvas {
     fn new(w: usize, h: usize) -> Self {
-        Self { w, h, px: vec![[0.0; 4]; w * h] }
+        Self { w, h, ss: 1.0, px: vec![[0.0; 4]; w * h] }
+    }
+
+    /// A canvas 'ss' times the design size 'w' x 'h'.
+    fn scaled(w: usize, h: usize, ss: f32) -> Self {
+        let (w, h) = ((w as f32 * ss) as usize, (h as f32 * ss) as usize);
+        Self { w, h, ss, px: vec![[0.0; 4]; w * h] }
     }
 
     fn blend(&mut self, x: usize, y: usize, c: Rgb, a: f32) {
@@ -90,7 +99,7 @@ impl Canvas {
         let step = 3;
         for y in (0..self.h + step).step_by(step) {
             for x in (0..self.w + step).step_by(step) {
-                if sdf(v(x as f32, y as f32)) < ow + 4.0 {
+                if sdf(v(x as f32, y as f32) / self.ss) * self.ss < (ow + 4.0) * self.ss {
                     x0 = x0.min(x.saturating_sub(step));
                     y0 = y0.min(y.saturating_sub(step));
                     x1 = x1.max(x + step);
@@ -100,10 +109,10 @@ impl Canvas {
         }
         for y in y0..y1.min(self.h) {
             for x in x0..x1.min(self.w) {
-                let p = v(x as f32 + 0.5, y as f32 + 0.5);
-                let d = sdf(p);
+                let p = v(x as f32 + 0.5, y as f32 + 0.5) / self.ss;
+                let d = sdf(p) * self.ss;
                 if ow > 0.0 {
-                    self.blend(x, y, INK, (0.5 - (d - ow)).clamp(0.0, 1.0));
+                    self.blend(x, y, INK, (0.5 - (d - ow * self.ss)).clamp(0.0, 1.0));
                 }
                 let cov = (0.5 - d).clamp(0.0, 1.0);
                 if cov > 0.0 {
@@ -133,10 +142,22 @@ impl Canvas {
 
     /// Translucent soft glow: coverage fades over 'soft' px, times 'a'.
     fn glow(&mut self, sdf: &dyn Fn(Vec2) -> f32, col: Rgb, a: f32, soft: f32) {
-        let (w, h) = (self.w, self.h);
-        for y in 0..h {
-            for x in 0..w {
-                let d = sdf(v(x as f32 + 0.5, y as f32 + 0.5));
+        // Coarse scan for the bounding box first, as in 'shape'.
+        let (mut x0, mut y0, mut x1, mut y1) = (self.w, self.h, 0, 0);
+        let step = 4;
+        for y in (0..self.h + step).step_by(step) {
+            for x in (0..self.w + step).step_by(step) {
+                if sdf(v(x as f32, y as f32) / self.ss) < soft + 4.0 {
+                    x0 = x0.min(x.saturating_sub(step));
+                    y0 = y0.min(y.saturating_sub(step));
+                    x1 = x1.max(x + step);
+                    y1 = y1.max(y + step);
+                }
+            }
+        }
+        for y in y0..y1.min(self.h) {
+            for x in x0..x1.min(self.w) {
+                let d = sdf(v(x as f32 + 0.5, y as f32 + 0.5) / self.ss);
                 if d < soft {
                     self.blend(x, y, col, (1.0 - d.max(0.0) / soft) * a);
                 }
@@ -339,8 +360,8 @@ fn eva(variant: u32) -> ColorImage {
 /// the lower left, painted with gradients, cel shadow layers, a cyan-white
 /// rim light, specular streaks, a heavy outer contour and thin inner lines.
 fn eva_closeup(variant: u32) -> ColorImage {
-    let (w, h) = (640usize, 400usize);
-    let mut c = Canvas::new(w, h);
+    // Designed at 640x400, baked at 1.5x (960x600) for the full frame.
+    let mut c = Canvas::scaled(640, 400, 1.5);
     let unit00 = variant % 2 == 1;
     let (armor, accent, eye) = if unit00 {
         ([0.88, 0.9, 0.95], [0.98, 0.62, 0.15], [1.0, 0.5, 0.15])
