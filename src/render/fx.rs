@@ -187,8 +187,8 @@ fn build_models(engine: &mut blade_engine::Engine) -> Vec<ModelHandle> {
     // proud of it (two objects, so the core can burn white while the rim
     // keeps its colour). The bar sits high and is slimmer than the shaft.
     let mut m = Mesh::default();
-    m.cuboid(Vec3::new(-0.06, 0.0, -SHAFT_HALF), Vec3::new(0.06, PILLAR_H, SHAFT_HALF), Surf::Lamp, 0.5);
-    m.cuboid(Vec3::new(-0.06, BAR_Y - BAR_THICK, -BAR_HALF), Vec3::new(0.06, BAR_Y + BAR_THICK, BAR_HALF), Surf::Lamp, 0.5);
+    m.cuboid(Vec3::new(-0.25, 0.0, -SHAFT_HALF), Vec3::new(0.25, PILLAR_H, SHAFT_HALF), Surf::Lamp, 0.5);
+    m.cuboid(Vec3::new(-0.25, BAR_Y - BAR_THICK, -BAR_HALF), Vec3::new(0.25, BAR_Y + BAR_THICK, BAR_HALF), Surf::Lamp, 0.5);
     // Bright yellow-orange body (a dark red edge plate behind it, CrossEdge,
     // makes it pop against the dusk).
     add(engine, "fx-cross", glow([9.0, 3.4, 0.7]), m);
@@ -198,8 +198,8 @@ fn build_models(engine: &mut blade_engine::Engine) -> Vec<ModelHandle> {
         add(engine, &format!("fx-blink-{i}"), glow([7.0, 0.35, 0.18]), m);
     }
     let mut m = Mesh::default();
-    m.cuboid(Vec3::new(-0.1, 0.0, -0.22), Vec3::new(0.1, PILLAR_H + 0.4, 0.22), Surf::Lamp, 0.5);
-    m.cuboid(Vec3::new(-0.1, BAR_Y - 0.22, -BAR_HALF - 0.2), Vec3::new(0.1, BAR_Y + 0.22, BAR_HALF + 0.2), Surf::Lamp, 0.5);
+    m.cuboid(Vec3::new(-0.34, 0.0, -0.22), Vec3::new(0.34, PILLAR_H + 0.4, 0.22), Surf::Lamp, 0.5);
+    m.cuboid(Vec3::new(-0.34, BAR_Y - 0.22, -BAR_HALF - 0.2), Vec3::new(0.34, BAR_Y + 0.22, BAR_HALF + 0.2), Surf::Lamp, 0.5);
     add(engine, "fx-cross-core", glow([30.0, 26.0, 22.0]), m);
     let mut m = Mesh::default();
     m.sphere(Vec3::ZERO, 1.5, 5, 8, Surf::Lamp, 0.5);

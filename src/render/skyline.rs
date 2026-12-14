@@ -266,15 +266,16 @@ impl HeightMap {
 const EYE_HEIGHTS: [f32; 12] = [14.0, 17.0, 20.0, 24.0, 28.0, 32.0, 38.0, 44.0, 50.0, 56.0, 62.0, 70.0];
 const EYE_DISTS: [f32; 12] = [60.0, 75.0, 90.0, 110.0, 130.0, 150.0, 170.0, 190.0, 210.0, 230.0, 250.0, 270.0];
 const EYE_DIRS: usize = 48;
+const TOP_K: usize = 24;
 const PER_TIER: usize = EYE_HEIGHTS.len() * EYE_DISTS.len() * EYE_DIRS;
 /// Pitch limit (tan 15 deg) and the sight-line clearance needed (of 15). The
 /// second pass relaxes the clearance, never the pitch.
-const TIERS: [(f32, usize); 2] = [(0.268, 13), (0.268, 10)];
+const TIERS: [(f32, usize); 2] = [(0.26, 13), (0.26, 10)];
 
 /// Height of the cross's visual centre above its base, and the pillar height
 /// the shot frames (see render/fx.rs PILLAR_H).
 const CROSS_MID: f32 = 12.0;
-pub const CROSS_FRAME_H: f32 = 23.5;
+pub const CROSS_FRAME_H: f32 = 22.0;
 
 /// A vantage search that can run a slice at a time: the render loop warms it
 /// up for each living Angel, so the kill's cut finds the answer cached.
@@ -282,7 +283,8 @@ struct Search {
     c: Vec3,
     prefer: Vec3,
     i: usize,
-    best: Option<(f32, Vec3)>,
+    /// The best few vantages, apart from each other, best first.
+    top: Vec<(f32, Vec3)>,
     tried: usize,
     spent_ms: f32,
     worst_ms: f32,
@@ -290,7 +292,7 @@ struct Search {
 
 impl Search {
     fn new(c: Vec3, prefer: Vec3) -> Self {
-        Self { c, prefer: prefer.normalize_or_zero(), i: 0, best: None, tried: 0, spent_ms: 0.0, worst_ms: 0.0 }
+        Self { c, prefer: prefer.normalize_or_zero(), i: 0, top: Vec::new(), tried: 0, spent_ms: 0.0, worst_ms: 0.0 }
     }
 
     /// Examine up to 'n' candidates; true when the search is over.
@@ -298,14 +300,14 @@ impl Search {
         #[cfg(not(target_arch = "wasm32"))]
         let t0 = std::time::Instant::now();
         let mut done = false;
-        for k in 0..n {
+        for _ in 0..n {
             #[cfg(not(target_arch = "wasm32"))]
             if t0.elapsed().as_secs_f32() * 1000.0 > budget_ms {
                 break;
             }
             #[cfg(target_arch = "wasm32")]
-            let _ = (k, budget_ms);
-            if self.i >= PER_TIER * TIERS.len() || (self.i > 0 && self.i % PER_TIER == 0 && self.best.is_some()) {
+            let _ = budget_ms;
+            if self.i >= PER_TIER * TIERS.len() || (self.i > 0 && self.i % PER_TIER == 0 && !self.top.is_empty()) {
                 done = true;
                 break;
             }
@@ -410,37 +412,50 @@ impl Search {
         }
         let sky = sky as f32 / 60.0;
         let score = clear as f32 * 4.0 + base as f32 * 10.0 - margin * 150.0 - crowd * 260.0 + sky * 60.0 + d.dot(self.prefer) * 6.0 - (len - 120.0).abs() * 0.04;
-        if self.best.map_or(true, |(s, _)| score > s) {
-            self.best = Some((score, eye));
+        // Keep the best few, one per neighbourhood.
+        if let Some(near) = self.top.iter().position(|(_, e)| (*e - eye).length() < 15.0) {
+            if self.top[near].0 >= score {
+                return;
+            }
+            self.top.remove(near);
         }
+        let at = self.top.iter().position(|(s, _)| *s < score).unwrap_or(self.top.len());
+        self.top.insert(at, (score, eye));
+        self.top.truncate(TOP_K);
     }
 }
 
+type Candidates = Vec<(f32, Vec3)>;
+
 thread_local! {
-    /// Finished searches: cross position -> vantage (None: nothing clear).
-    static ESTABLISH: RefCell<Vec<(Vec3, Option<Vec3>)>> = const { RefCell::new(Vec::new()) };
+    /// Finished searches: cross position -> its best vantages (empty: none clear).
+    static ESTABLISH: RefCell<Vec<(Vec3, Candidates)>> = const { RefCell::new(Vec::new()) };
     static SEARCH: RefCell<Option<Search>> = const { RefCell::new(None) };
+    /// The vantage chosen for a cross with its Evas where they stood.
+    static PICKS: RefCell<Vec<(Vec3, Vec3, Option<Vec3>)>> = const { RefCell::new(Vec::new()) };
 }
 
-fn cached(c: Vec3) -> Option<Option<Vec3>> {
-    ESTABLISH.with(|e| e.borrow().iter().find(|(k, _)| (*k - c).length() < 1.5).map(|(_, v)| *v))
+fn cached(c: Vec3) -> Option<Candidates> {
+    ESTABLISH.with(|e| e.borrow().iter().find(|(k, _)| (*k - c).length() < 1.5).map(|(_, v)| v.clone()))
 }
 
-fn finish(s: Search) -> Option<Vec3> {
-    let eye = s.best.map(|(_, e)| e);
-    let pitch = eye.map(|e| ((e.y - s.c.y - CROSS_MID) / Vec2::new(e.x - s.c.x, e.z - s.c.z).length()).atan().to_degrees());
+fn finish(s: Search) -> Candidates {
     info!(
-        "establishing_eye: cross {:?} -> {eye:?} pitch {pitch:?} deg; {} candidates, search {:.1} ms total, longest slice {:.1} ms",
-        s.c, s.tried, s.spent_ms, s.worst_ms
+        "establishing_eye: cross {:?}: {} candidates scored, {} kept; search {:.1} ms total, longest slice {:.1} ms",
+        s.c,
+        s.tried,
+        s.top.len(),
+        s.spent_ms,
+        s.worst_ms
     );
     ESTABLISH.with(|e| {
         let mut e = e.borrow_mut();
         if e.len() >= 8 {
             e.remove(0);
         }
-        e.push((s.c, eye));
+        e.push((s.c, s.top.clone()));
     });
-    eye
+    s.top
 }
 
 /// Warm the vantage for a cross that may come at 'c' (a living Angel): a
@@ -467,19 +482,51 @@ pub fn prewarm(c: Vec3, prefer: Vec3) {
 }
 
 /// A far vantage for the kill's establishing shot of the cross at 'c': a
-/// normal-lens view at a pitch of 15 degrees or less, outside the street, not
-/// inside or beside a tower, with a fan of clear sight lines to the cross
-/// (nothing between the lens and it) and, when the city allows, sky behind
-/// it. Directions nearest 'prefer' (the street's axis) win ties. Cached per
-/// cross; 'prewarm' normally has it ready, otherwise the rest is done here.
-pub fn establishing_eye(c: Vec3, prefer: Vec3) -> Option<Vec3> {
-    if let Some(v) = cached(c) {
-        return v;
+/// lens at a pitch of 15 degrees or less, outside the street, not inside or
+/// beside a tower, with clear sight lines to the cross and its base, little
+/// foreground crowding and, when the city allows, sky behind it. The search
+/// ('prewarm' does it a slice per frame while the Angel lives) keeps the best
+/// few; the pick among them also wants the Evas ('units', the Evas' ground
+/// positions) in sight, for scale and story. Chosen once per cross.
+pub fn establishing_eye(c: Vec3, prefer: Vec3, units: &[Vec3]) -> Option<Vec3> {
+    let ukey = units.iter().fold(Vec3::ZERO, |a, u| a + (*u * 2.0).round());
+    if let Some(p) = PICKS.with(|p| p.borrow().iter().find(|(k, u, _)| (*k - c).length() < 1.5 && *u == ukey).map(|(_, _, e)| *e)) {
+        return p;
     }
-    let pending = SEARCH.with(|s| s.borrow_mut().take_if(|s| (s.c - c).length() < 1.5));
-    let mut search = pending.unwrap_or_else(|| Search::new(c, prefer));
-    let _ = with_heights(|m| while !search.step(m, usize::MAX, f32::MAX) {});
-    finish(search)
+    let list = cached(c).unwrap_or_else(|| {
+        let pending = SEARCH.with(|s| s.borrow_mut().take_if(|s| (s.c - c).length() < 1.5));
+        let mut search = pending.unwrap_or_else(|| Search::new(c, prefer));
+        let _ = with_heights(|m| while !search.step(m, usize::MAX, f32::MAX) {});
+        finish(search)
+    });
+    let pick = with_heights(|m| {
+        list.iter()
+            .map(|&(score, eye)| {
+                let seen: f32 = units
+                    .iter()
+                    .map(|u| {
+                        let low = m.sight_clear(eye, *u + Vec3::Y * 2.5);
+                        let high = m.sight_clear(eye, *u + Vec3::Y * 6.0);
+                        (low as u8 + high as u8) as f32 * 0.5
+                    })
+                    .sum();
+                (score + seen * 70.0, eye, seen)
+            })
+            .inspect(|(s, e, seen)| log::debug!("  candidate {e:?} score {s:.0} evas seen {seen}"))
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+    })
+    .flatten();
+    let eye = pick.map(|(_, e, _)| e);
+    let pitch = eye.map(|e| ((e.y - c.y - CROSS_MID) / Vec2::new(e.x - c.x, e.z - c.z).length()).atan().to_degrees());
+    info!("establishing_eye: cross {c:?} with Evas {units:?} -> {eye:?}, pitch {pitch:?} deg");
+    PICKS.with(|p| {
+        let mut p = p.borrow_mut();
+        if p.len() >= 16 {
+            p.remove(0);
+        }
+        p.push((c, ukey, eye));
+    });
+    eye
 }
 
 impl Skyline {

@@ -1972,7 +1972,8 @@ pub fn combat_rig(
         // Establishing shot: a cut to a high, far vantage above the rooftops
         // looking across at the whole cross (pitch about 15 deg, normal lens),
         // so the city and the units give it scale.
-        if let Some(eye) = skyline::establishing_eye(c, -along) {
+        let evas: Vec<Vec3> = mission.mechs.iter().filter(|m| m.team == Team::Player && !m.destroyed).map(|m| cell_to_world(m.position)).collect();
+        if let Some(eye) = skyline::establishing_eye(c, -along, &evas) {
             let focus = c + Vec3::Y * 12.0;
             // Lens chosen so the cross fills about half the frame height.
             let fov: f32 = (2.0 * (skyline::CROSS_FRAME_H / (eye - focus).length()).atan()).clamp(0.2, 0.7);
