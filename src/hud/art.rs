@@ -60,9 +60,18 @@ fn sd_poly(p: Vec2, pts: &[Vec2]) -> f32 {
     s * d.sqrt()
 }
 
+thread_local! {
+    /// Which horizontal strip (index, count) the next 'Canvas::scaled' covers.
+    /// (0, 1) is the whole image; the web bake draws one strip per frame.
+    static STRIP: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 1)) };
+}
+
 struct Canvas {
     w: usize,
     h: usize,
+    /// Rows [sy0, sy1) of the full 'h' are stored and drawn (a strip).
+    sy0: usize,
+    sy1: usize,
     /// Supersampling: shapes are given in design pixels, the canvas is
     /// 'ss' times larger.
     ss: f32,
@@ -71,20 +80,22 @@ struct Canvas {
 
 impl Canvas {
     fn new(w: usize, h: usize) -> Self {
-        Self { w, h, ss: 1.0, px: vec![[0.0; 4]; w * h] }
+        Self { w, h, sy0: 0, sy1: h, ss: 1.0, px: vec![[0.0; 4]; w * h] }
     }
 
     /// A canvas 'ss' times the design size 'w' x 'h'.
     fn scaled(w: usize, h: usize, ss: f32) -> Self {
         let (w, h) = ((w as f32 * ss) as usize, (h as f32 * ss) as usize);
-        Self { w, h, ss, px: vec![[0.0; 4]; w * h] }
+        let (i, n) = STRIP.with(|s| s.get());
+        let (sy0, sy1) = (h * i / n, h * (i + 1) / n);
+        Self { w, h, sy0, sy1, ss, px: vec![[0.0; 4]; w * (sy1 - sy0)] }
     }
 
     fn blend(&mut self, x: usize, y: usize, c: Rgb, a: f32) {
         if a <= 0.0 {
             return;
         }
-        let d = &mut self.px[y * self.w + x];
+        let d = &mut self.px[(y - self.sy0) * self.w + x];
         let na = a + d[3] * (1.0 - a);
         for k in 0..3 {
             d[k] = (c[k] * a + d[k] * d[3] * (1.0 - a)) / na.max(1e-5);
@@ -97,7 +108,7 @@ impl Canvas {
         // Coarse scan for the bounding box, then the fine pass inside it.
         let (mut x0, mut y0, mut x1, mut y1) = (self.w, self.h, 0, 0);
         let step = 3;
-        for y in (0..self.h + step).step_by(step) {
+        for y in (self.sy0..self.sy1 + step).step_by(step) {
             for x in (0..self.w + step).step_by(step) {
                 if sdf(v(x as f32, y as f32) / self.ss) * self.ss < (ow + 4.0) * self.ss {
                     x0 = x0.min(x.saturating_sub(step));
@@ -107,7 +118,7 @@ impl Canvas {
                 }
             }
         }
-        for y in y0..y1.min(self.h) {
+        for y in y0.max(self.sy0)..y1.min(self.sy1) {
             for x in x0..x1.min(self.w) {
                 let p = v(x as f32 + 0.5, y as f32 + 0.5) / self.ss;
                 let d = sdf(p) * self.ss;
@@ -145,7 +156,7 @@ impl Canvas {
         // Coarse scan for the bounding box first, as in 'shape'.
         let (mut x0, mut y0, mut x1, mut y1) = (self.w, self.h, 0, 0);
         let step = 4;
-        for y in (0..self.h + step).step_by(step) {
+        for y in (self.sy0..self.sy1 + step).step_by(step) {
             for x in (0..self.w + step).step_by(step) {
                 if sdf(v(x as f32, y as f32) / self.ss) < soft + 4.0 {
                     x0 = x0.min(x.saturating_sub(step));
@@ -155,7 +166,7 @@ impl Canvas {
                 }
             }
         }
-        for y in y0..y1.min(self.h) {
+        for y in y0.max(self.sy0)..y1.min(self.sy1) {
             for x in x0..x1.min(self.w) {
                 let d = sdf(v(x as f32 + 0.5, y as f32 + 0.5) / self.ss);
                 if d < soft {
@@ -170,14 +181,14 @@ impl Canvas {
     }
 
     fn image(&self) -> ColorImage {
-        let mut bytes = Vec::with_capacity(self.w * self.h * 4);
+        let mut bytes = Vec::with_capacity(self.w * (self.sy1 - self.sy0) * 4);
         for p in &self.px {
             for k in 0..3 {
                 bytes.push((p[k].clamp(0.0, 1.0) * 255.0) as u8);
             }
             bytes.push((p[3].clamp(0.0, 1.0) * 255.0) as u8);
         }
-        ColorImage::from_rgba_unmultiplied([self.w, self.h], &bytes)
+        ColorImage::from_rgba_unmultiplied([self.w, self.sy1 - self.sy0], &bytes)
     }
 }
 
@@ -616,205 +627,240 @@ fn ink(c: &mut Canvas, a: Vec2, b: Vec2, w: f32, col: Rgb) {
     c.flat(&|p| sd_seg(p, a, b, w, w * 0.8), col, 0.0);
 }
 
-/// Mass (Sachiel style) full-frame close-up, 3/4 view facing left: a skull
-/// mask of layered bone plates (crown, ridge, cheeks, beak), a separate jaw
-/// with teeth, recessed sockets with pin eyes, and the core recessed in a
-/// segmented bone ring in the lower left, lit red from the core.
+/// Smooth minimum of two distances: organic blends instead of hard unions.
+fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
+    b + (a - b) * h - k * h * (1.0 - h)
+}
+
+/// A tapered capsule chain through 'pts' (radius 'r0' at the start to 'r1' at
+/// the end): ribs, horns, whips, tentacles.
+fn sd_chain(p: Vec2, pts: &[Vec2], r0: f32, r1: f32) -> f32 {
+    let n = (pts.len() - 1) as f32;
+    let mut d = f32::MAX;
+    for i in 0..pts.len() - 1 {
+        let (ra, rb) = (r0 + (r1 - r0) * i as f32 / n, r0 + (r1 - r0) * (i + 1) as f32 / n);
+        d = d.min(sd_seg(p, pts[i], pts[i + 1], ra, rb));
+    }
+    d
+}
+
+/// Points along an elliptical arc (angles in radians, 0 = +x, y down).
+fn arc(c: Vec2, rx: f32, ry: f32, a0: f32, a1: f32, n: usize) -> Vec<Vec2> {
+    (0..=n).map(|i| {
+        let a = a0 + (a1 - a0) * i as f32 / n as f32;
+        v(c.x + a.cos() * rx, c.y + a.sin() * ry)
+    }).collect()
+}
+
+/// Mass (Sachiel style) full-frame close-up. Organic forms: a hunched dark
+/// ribbed torso with curved bone ribs and two bone horns sweeping up from the
+/// shoulders; the bird-skull face mask set in the chest (smooth ivory dome
+/// narrowing to a beak, deep-set eyes, brow arches, sutures); and the glossy
+/// red core ringed by curved bone claws at the lower left.
 fn mass_closeup() -> ColorImage {
     let mut c = Canvas::scaled(640, 400, 1.5);
-    let body = [0.15, 0.19, 0.16];
-    // Aged ivory rather than white, so the strokes and hatching read.
-    let bone = [0.84, 0.79, 0.68];
-    let bone_d = mul(bone, 0.72);
-    let seam = mul(bone, 0.42);
-    let rim = [1.0, 0.38, 0.3];
-    let rdir = v(-0.8, 0.6);
+    let body = [0.13, 0.15, 0.19];
+    let bone = [0.88, 0.84, 0.74];
+    let bone_d = mul(bone, 0.7);
+    let seam = mul(bone, 0.4);
+    let rim = [0.55, 0.75, 1.0];
+    let rdir = v(-0.7, -0.6);
     let pshade = |base: Rgb, c0: Vec2, r: f32| move |p: Vec2| painted_shade(base, p, c0, r);
-    // Dark body mass behind everything, with sinew lines.
-    let torso = vec![v(40.0, 420.0), v(90.0, 230.0), v(300.0, 175.0), v(560.0, 230.0), v(660.0, 420.0)];
-    c.painted(&|p| sd_poly(p, &torso), &pshade(body, v(330.0, 320.0), 170.0), 7.0, rim, rdir, 20.0);
-    for i in 0..6 {
-        let x = 300.0 + i as f32 * 45.0;
-        ink(&mut c, v(x, 260.0), v(x + 30.0, 410.0), 0.8, mul(body, 0.5));
-    }
-    // Layered rib plates on the right, each with a seam and a notch.
-    for i in 0..4 {
-        let y = 290.0 + i as f32 * 30.0;
-        let plate = vec![v(470.0, y - 26.0), v(640.0, y - 40.0), v(650.0, y - 10.0), v(480.0, y + 6.0)];
-        c.painted(&|p| sd_poly(p, &plate), &pshade(bone_d, v(560.0, y - 20.0), 60.0), 3.0, rim, rdir, 4.0);
-        ink(&mut c, v(490.0, y - 10.0), v(640.0, y - 24.0), 0.6, seam);
-        ink(&mut c, v(540.0, y - 30.0), v(546.0, y - 2.0), 0.6, seam);
-    }
-    // Shoulder: three overlapping bone plates, back to front, with rivets.
-    for (i, (cx, cy, rx, ry)) in [(110.0f32, 222.0f32, 100.0f32, 40.0f32), (130.0, 244.0, 96.0, 36.0), (150.0, 266.0, 88.0, 32.0)].into_iter().enumerate() {
-        let base = mul(bone, 0.8 + i as f32 * 0.1);
-        c.painted(&move |p| sd_ellipse(p, v(cx, cy), v(rx, ry)), &pshade(base, v(cx, cy), rx), 5.0, rim, rdir, 8.0);
-        ink(&mut c, v(cx - rx * 0.8, cy + 4.0), v(cx + rx * 0.8, cy - 6.0), 0.7, seam);
-        for k in 0..3 {
-            let x = cx - 40.0 + k as f32 * 40.0;
-            c.flat(&move |p| sd_circle(p, v(x, cy + 14.0 - k as f32 * 4.0), 2.6), mul(bone, 1.1), 0.9);
+    // Hunched dark body: smooth blend of the back hump, shoulders and chest.
+    let torso = |p: Vec2| {
+        let hump = sd_ellipse(p, v(350.0, 215.0), v(190.0, 120.0));
+        let ls = sd_ellipse(p, v(110.0, 255.0), v(120.0, 80.0));
+        let rs = sd_ellipse(p, v(580.0, 240.0), v(110.0, 90.0));
+        let chest = sd_ellipse(p, v(340.0, 400.0), v(330.0, 150.0));
+        smin(smin(hump, ls, 40.0), smin(rs, chest, 40.0), 40.0)
+    };
+    c.painted(&torso, &pshade(body, v(330.0, 300.0), 190.0), 7.0, rim, rdir, 18.0);
+    // Muscle and sinew folds in the dark flesh.
+    for pts in [arc(v(110.0, 255.0), 90.0, 52.0, 3.5, 5.6, 8), arc(v(580.0, 240.0), 80.0, 62.0, 3.6, 5.5, 8), arc(v(350.0, 215.0), 150.0, 90.0, 3.4, 4.0, 6), arc(v(350.0, 215.0), 150.0, 90.0, 5.2, 5.9, 6)] {
+        for w in pts.windows(2) {
+            ink(&mut c, w[0], w[1], 0.9, mul(body, 0.45));
         }
     }
-    // Skull mask. Far cheek (left, foreshortened) first.
-    let far_cheek = vec![v(318.0, 106.0), v(382.0, 116.0), v(392.0, 204.0), v(346.0, 228.0), v(308.0, 172.0)];
-    c.painted(&|p| sd_poly(p, &far_cheek), &pshade(bone_d, v(350.0, 160.0), 60.0), 6.0, rim, rdir, 8.0);
-    ink(&mut c, v(320.0, 150.0), v(380.0, 160.0), 0.6, seam);
-    // Crown plate.
-    let crown = vec![v(330.0, 14.0), v(468.0, -14.0), v(566.0, 36.0), v(590.0, 136.0), v(548.0, 196.0), v(404.0, 186.0), v(322.0, 118.0)];
-    c.painted(&|p| sd_poly(p, &crown), &pshade(bone, v(470.0, 90.0), 150.0), 8.0, rim, rdir, 22.0);
-    // Ridge plate on top of the crown, with its seams.
-    let ridge = vec![v(352.0, 22.0), v(470.0, -2.0), v(548.0, 48.0), v(472.0, 64.0), v(384.0, 74.0)];
-    c.painted(&|p| sd_poly(p, &ridge), &pshade(mul(bone, 1.05), v(460.0, 30.0), 80.0), 4.0, rim, rdir, 8.0);
-    for (a, b) in [(v(380.0, 40.0), v(530.0, 44.0)), (v(470.0, 4.0), v(472.0, 60.0)), (v(420.0, 10.0), v(424.0, 68.0))] {
-        ink(&mut c, a, b, 0.6, seam);
+    // Ribs: curved bone bars wrapping the right chest, thinner toward the back.
+    for k in 0..5 {
+        let y = 255.0 + k as f32 * 30.0;
+        let pts = arc(v(430.0 + k as f32 * 8.0, y + 30.0), 190.0 - k as f32 * 6.0, 52.0, -2.6, -0.5, 10);
+        let r0 = 9.0 - k as f32 * 0.7;
+        c.painted(&|p| sd_chain(p, &pts, r0, r0 * 0.45), &pshade(bone_d, v(520.0, y), 70.0), 3.0, rim, rdir, 5.0);
+        ink(&mut c, pts[2], pts[7], 0.6, seam);
     }
-    // Crown seams and cracks.
-    for (a, b) in [(v(560.0, 60.0), v(520.0, 110.0)), (v(520.0, 110.0), v(540.0, 160.0)), (v(340.0, 100.0), v(380.0, 90.0)), (v(574.0, 120.0), v(548.0, 140.0))] {
-        ink(&mut c, a, b, 0.7, seam);
+    // Bone horns sweeping up and back from the shoulders, with growth rings.
+    for (pts, r0) in [
+        (vec![v(70.0, 280.0), v(34.0, 200.0), v(46.0, 120.0), v(96.0, 52.0), v(150.0, 10.0)], 34.0f32),
+        (vec![v(600.0, 260.0), v(620.0, 180.0), v(594.0, 100.0), v(548.0, 40.0), v(500.0, -4.0)], 30.0f32),
+    ] {
+        c.painted(&|p| sd_chain(p, &pts, r0, 3.0), &pshade(bone, v(pts[1].x, pts[1].y), 60.0), 6.0, rim, rdir, 10.0);
+        for i in 0..4 {
+            let a = pts[i] + (pts[i + 1] - pts[i]) * 0.5;
+            let d = (pts[i + 1] - pts[i]).normalize().perp();
+            let rr = r0 * (1.0 - (i as f32 + 0.5) / 4.5) * 0.85;
+            ink(&mut c, a + d * rr, a - d * rr, 0.8, seam);
+        }
     }
-    // Recessed sockets: bone rim, dark recess, burning pin eye.
-    for (e, r) in [(v(352.0, 138.0), v(20.0, 32.0)), (v(500.0, 132.0), v(38.0, 44.0))] {
-        c.flat(&move |p| sd_ellipse(p, e, r * 1.18), bone_d, 2.5);
-        c.flat(&move |p| sd_ellipse(p, e, r), [0.03, 0.02, 0.03], 0.0);
-        c.flat(&move |p| sd_ellipse(p, e + v(r.x * 0.15, -r.y * 0.1), r * 0.7), [0.09, 0.03, 0.04], 0.0);
-        let pin = e + v(0.0, r.y * 0.25);
-        c.glow(&move |p| sd_circle(p, pin, r.x * 0.16), [1.0, 0.9, 0.5], 0.85, 24.0);
-        c.flat(&move |p| sd_circle(p, pin, r.x * 0.16), [1.0, 1.0, 0.85], 0.0);
+    // The skull mask, set in the chest: dome, brow shelf, narrowing beak.
+    let (sn, cs) = (0.1f32).sin_cos();
+    let mq = move |p: Vec2| { let d = p - v(372.0, 170.0); v(d.x * cs + d.y * sn, -d.x * sn + d.y * cs) };
+    let mask = move |p: Vec2| {
+        let q = mq(p);
+        let dome = sd_ellipse(q, v(0.0, -34.0), v(92.0, 96.0));
+        let beak = sd_chain(q, &[v(0.0, 20.0), v(2.0, 80.0), v(6.0, 136.0)], 60.0, 18.0);
+        smin(dome, beak, 46.0)
+    };
+    // Dark recess behind the mask so it sits in the flesh.
+    c.flat(&move |p| mask(p) - 11.0, mul(body, 0.35), 0.0);
+    c.painted(&mask, &move |p| painted_shade(mul(bone, 1.04), mq(p), v(-20.0, -50.0), 130.0), 7.0, rim, rdir, 22.0);
+    // Brow arches over the eyes, nasal slits and sutures down the middle.
+    for sx in [-1.0f32, 1.0] {
+        let pts: Vec<Vec2> = arc(v(sx * 44.0, -14.0), 34.0, 20.0, if sx < 0.0 { 3.4 } else { 4.6 }, if sx < 0.0 { 4.8 } else { 6.0 }, 7).iter().map(|q| *q).collect();
+        for w in pts.windows(2) {
+            ink(&mut c, mq_inv(w[0], 372.0, 170.0, sn, cs), mq_inv(w[1], 372.0, 170.0, sn, cs), 1.2, seam);
+        }
     }
-    // Near cheek plate (right), over the crown.
-    let near_cheek = vec![v(468.0, 176.0), v(584.0, 120.0), v(598.0, 206.0), v(528.0, 266.0), v(462.0, 226.0)];
-    c.painted(&|p| sd_poly(p, &near_cheek), &pshade(bone, v(530.0, 190.0), 80.0), 6.0, rim, rdir, 12.0);
-    ink(&mut c, v(476.0, 210.0), v(588.0, 168.0), 0.6, seam);
-    ink(&mut c, v(540.0, 150.0), v(552.0, 240.0), 0.6, seam);
-    // Beak ridge down the middle (bird skull), with a keel line.
-    let beak = vec![v(388.0, 96.0), v(452.0, 100.0), v(446.0, 236.0), v(414.0, 300.0), v(394.0, 236.0)];
-    c.painted(&|p| sd_poly(p, &beak), &pshade(mul(bone, 1.08), v(420.0, 160.0), 90.0), 6.0, rim, rdir, 12.0);
-    ink(&mut c, v(420.0, 104.0), v(416.0, 286.0), 0.9, seam);
-    for i in 0..3 {
-        let y = 140.0 + i as f32 * 40.0;
-        ink(&mut c, v(396.0, y), v(444.0, y + 4.0), 0.5, seam);
+    let mp = move |x: f32, y: f32| mq_inv(v(x, y), 372.0, 170.0, sn, cs);
+    for (a, b) in [(mp(0.0, -130.0), mp(0.0, -30.0)), (mp(0.0, -30.0), mp(3.0, 40.0)), (mp(-58.0, -60.0), mp(-40.0, 10.0)), (mp(60.0, -64.0), mp(46.0, 0.0)), (mp(-30.0, 60.0), mp(-14.0, 120.0)), (mp(32.0, 62.0), mp(16.0, 118.0))] {
+        ink(&mut c, a, b, 0.8, seam);
     }
-    // Jaw: a separate darker plate below, with the mouth gap and teeth.
-    let jaw = vec![v(356.0, 236.0), v(504.0, 246.0), v(476.0, 336.0), v(424.0, 360.0), v(380.0, 306.0)];
-    c.painted(&|p| sd_poly(p, &jaw), &pshade(bone_d, v(430.0, 290.0), 80.0), 6.0, rim, rdir, 10.0);
-    let gap = vec![v(366.0, 254.0), v(494.0, 262.0), v(486.0, 280.0), v(374.0, 274.0)];
-    c.flat(&|p| sd_poly(p, &gap), [0.04, 0.02, 0.03], 0.0);
+    // Eyes: small and deep, ringed in shadow, with burning pins.
+    for (sx, k) in [(-1.0f32, 0.8f32), (1.0, 1.0)] {
+        let e = mp(sx * 42.0, -4.0);
+        c.flat(&move |p| sd_ellipse(p, e, v(21.0, 15.0) * k), mul(bone, 0.5), 0.0);
+        c.flat(&move |p| sd_ellipse(p, e, v(16.0, 11.0) * k), [0.02, 0.02, 0.03], 0.0);
+        c.glow(&move |p| sd_circle(p, e + v(1.0, 2.0), 3.5 * k), [1.0, 0.9, 0.5], 0.9, 20.0);
+        c.flat(&move |p| sd_circle(p, e + v(1.0, 2.0), 3.0 * k), [1.0, 1.0, 0.85], 0.0);
+    }
+    // Nostril slits and a row of fine teeth along the beak's edge.
+    for sx in [-1.0f32, 1.0] {
+        let a = mp(sx * 9.0, 48.0);
+        ink(&mut c, a, a + v(sx * 1.5, 12.0), 2.0, [0.05, 0.03, 0.04]);
+    }
     for i in 0..9 {
-        let x = 374.0 + i as f32 * 13.0;
-        let tooth = vec![v(x, 256.0), v(x + 9.0, 257.0), v(x + 5.0, 274.0)];
-        c.flat(&|p| sd_poly(p, &tooth), mul(bone, 1.05), 0.7);
+        let x = -30.0 + i as f32 * 7.5;
+        let a = mp(x, 96.0 - (x.abs() * 0.05));
+        ink(&mut c, a, a + v(0.0, 8.0), 1.4, mul(bone, 1.1));
+        ink(&mut c, a, a + v(0.0, 8.0), 0.4, seam);
     }
-    ink(&mut c, v(390.0, 300.0), v(470.0, 306.0), 0.6, seam);
-    ink(&mut c, v(430.0, 284.0), v(426.0, 352.0), 0.6, seam);
-    // The core recessed in a segmented bone ring.
-    let cc = v(196.0, 330.0);
-    c.painted(&move |p| sd_circle(p, cc, 82.0), &pshade(bone_d, cc, 82.0), 6.0, rim, rdir, 10.0);
-    for k in 0..10 {
-        let a = k as f32 / 10.0 * std::f32::consts::TAU;
-        let d = v(a.cos(), a.sin());
-        ink(&mut c, cc + d * 66.0, cc + d * 82.0, 0.8, seam);
+    ink(&mut c, mp(-34.0, 95.0), mp(34.0, 95.0), 0.8, [0.05, 0.03, 0.04]);
+    // The core: a glossy red sphere in a dark socket ringed by curved claws.
+    let cc = v(168.0, 338.0);
+    c.flat(&move |p| sd_circle(p, cc, 74.0), mul(body, 0.3), 3.0);
+    for k in 0..9 {
+        let a = 0.3 + k as f32 / 9.0 * std::f32::consts::TAU;
+        let (ca, sa) = (a.cos(), a.sin());
+        let pts = vec![cc + v(ca * 56.0, sa * 56.0), cc + v(ca * 82.0 - sa * 10.0, sa * 82.0 + ca * 10.0), cc + v(ca * 104.0 - sa * 26.0, sa * 104.0 + ca * 26.0)];
+        c.painted(&|p| sd_chain(p, &pts, 10.0, 2.0), &pshade(bone, cc, 100.0), 3.5, rim, rdir, 6.0);
     }
-    c.flat(&move |p| sd_circle(p, cc, 66.0), [0.06, 0.02, 0.02], 2.0);
-    c.glow(&move |p| sd_circle(p, cc, 56.0), [1.0, 0.2, 0.15], 0.6, 36.0);
-    c.shape(&move |p| sd_circle(p, cc, 56.0), &move |p| {
-        let k = ((p - (cc + v(-22.0, -24.0))).length() / 80.0).clamp(0.0, 1.0);
-        mix([1.0, 0.52, 0.46], [0.42, 0.0, 0.04], k)
+    c.glow(&move |p| sd_circle(p, cc, 52.0), [1.0, 0.2, 0.15], 0.65, 40.0);
+    c.shape(&move |p| sd_circle(p, cc, 52.0), &move |p| {
+        let k = ((p - (cc + v(-20.0, -22.0))).length() / 76.0).clamp(0.0, 1.0);
+        mix([1.0, 0.55, 0.5], [0.4, 0.0, 0.04], k)
     }, 5.0);
-    c.flat(&move |p| sd_ellipse(p, cc + v(-22.0, -26.0), v(18.0, 10.0)), [1.0, 0.94, 0.92], 0.0);
-    for k in 0..3 {
-        let r = 30.0 + k as f32 * 9.0;
-        c.flat(&move |p| (sd_circle(p, cc, r).abs() - 0.5).max(p.x - cc.x).max(p.y - cc.y + 10.0), [1.0, 0.6, 0.55], 0.0);
-    }
+    c.flat(&move |p| sd_ellipse(p, cc + v(-20.0, -24.0), v(17.0, 9.0)), [1.0, 0.95, 0.93], 0.0);
     c.image()
 }
 
-/// Splinter (Shamshel style) full-frame close-up, one of three frames, 3/4
-/// view: a folded hood of layered lappets with fold lines, rows of eye
-/// spots on its underside, a core in the chest, and segmented whips whose
-/// phase advances per frame.
+/// Rotate-and-place helper for the mask's local frame.
+fn mq_inv(q: Vec2, ox: f32, oy: f32, sn: f32, cs: f32) -> Vec2 {
+    v(q.x * cs - q.y * sn + ox, q.x * sn + q.y * cs + oy)
+}
+
+/// Splinter (Shamshel style) full-frame close-up, one of three frames: a
+/// hooded arthropod. A domed carapace with concentric growth ridges and
+/// flared lappets, the pale face mask beneath it with eye spots and a round
+/// toothed mouth around the core, a segmented abdomen trailing off, and two
+/// long glowing whips that flow out to the frame edges (phase per frame).
 fn splinter_closeup(frame: u32) -> ColorImage {
     let mut c = Canvas::scaled(640, 400, 1.2);
-    let body = [0.62, 0.16, 0.42];
-    let fold = mul(body, 0.5);
-    let rim = [1.0, 0.75, 1.0];
-    let rdir = v(0.6, 0.8);
+    let shell = [0.2, 0.2, 0.46];
+    let band = [0.62, 0.55, 0.78];
+    let pale = [0.9, 0.86, 0.8];
+    let rim = [0.8, 0.85, 1.0];
+    let rdir = v(-0.6, -0.7);
     let ph = frame as f32 * 2.1;
     let pshade = |base: Rgb, c0: Vec2, r: f32| move |p: Vec2| painted_shade(base, p, c0, r);
-    let whip_pts = move |side: f32| -> Vec<Vec2> {
-        (0..15).map(|i| {
-            let t = i as f32 / 14.0;
-            v(360.0 + side * t * 380.0, 230.0 + t * 200.0 * side.abs() - 80.0 * t + (t * 6.0 + ph * side).sin() * 60.0 * t)
+    // Whips: long tapered, glowing, with fine segment ticks, from the hood's
+    // underside out to the frame edges.
+    let whip_pts = move |side: f32, up: f32| -> Vec<Vec2> {
+        (0..16).map(|i| {
+            let t = i as f32 / 15.0;
+            let x = 320.0 + side * (190.0 + t * 100.0 + (t * 5.0 + ph * side).cos() * 30.0 * t);
+            let y = 232.0 + up * t * 330.0;
+            v(x, y)
         }).collect()
     };
-    let draw_whip = |c: &mut Canvas, side: f32| {
-        let pts = whip_pts(side);
-        let all = pts.clone();
-        c.glow(&move |p| {
-            let mut d = f32::MAX;
-            for i in 0..all.len() - 1 {
-                d = d.min(sd_seg(p, all[i], all[i + 1], 6.0, 6.0));
-            }
-            d
-        }, [0.95, 0.45, 1.0], 0.55, 30.0);
-        // Segments: each a plated capsule, with a joint ring and a centre line.
-        for i in 0..pts.len() - 1 {
-            let (a, b) = (pts[i], pts[i + 1]);
-            let r0 = 15.0 * (1.0 - i as f32 / 15.0) + 2.5;
-            let shell = mix([1.0, 0.86, 1.0], [0.85, 0.5, 0.95], i as f32 / 14.0);
-            c.painted(&move |p| sd_seg(p, a, b, r0, r0 * 0.9), &move |p| painted_shade(shell, p, (a + b) * 0.5, r0 * 2.0), 2.2, [1.0, 1.0, 1.0], v(-0.6, -0.8), r0 * 0.5);
-            ink(c, a + (b - a) * 0.1, a + (b - a) * 0.9, 0.5, mul(shell, 0.55));
-            let n = (b - a).normalize_or_zero().perp();
-            ink(c, b + n * r0 * 0.8, b - n * r0 * 0.8, 0.9, [0.35, 0.1, 0.35]);
+    let draw_whip = |c: &mut Canvas, side: f32, up: f32| {
+        let pts = whip_pts(side, up);
+        let g = pts.clone();
+        c.glow(&move |p| sd_chain(p, &g, 5.0, 2.0), [1.0, 0.85, 0.3], 0.7, 36.0);
+        c.painted(&|p| sd_chain(p, &pts, 15.0, 2.6), &|p| mix([1.0, 0.98, 0.7], [1.0, 0.8, 0.25], ((p.y - pts[0].y).abs() / 160.0).clamp(0.0, 1.0)), 2.2, [1.0, 1.0, 1.0], v(-0.5, -0.8), 5.0);
+        for i in (1..pts.len() - 1).step_by(1) {
+            let d = (pts[i + 1] - pts[i - 1]).normalize_or_zero().perp();
+            let rr = 15.0 - i as f32 * 0.8;
+            ink(c, pts[i] + d * rr.max(2.0), pts[i] - d * rr.max(2.0), 0.6, [0.65, 0.4, 0.1]);
         }
+        ink(c, pts[0], pts[pts.len() - 1], 0.5, [1.0, 1.0, 1.0]);
     };
-    // Back whip behind the body.
-    draw_whip(&mut c, 1.0);
-    // Trunk with plate bands, and the chest core in a socket.
-    let trunk = vec![v(260.0, 180.0), v(470.0, 170.0), v(440.0, 420.0), v(300.0, 420.0)];
-    c.painted(&|p| sd_poly(p, &trunk) - 4.0, &pshade(body, v(360.0, 300.0), 140.0), 7.0, rim, rdir, 18.0);
-    for i in 0..4 {
-        let y = 300.0 + i as f32 * 28.0;
-        ink(&mut c, v(296.0 + i as f32 * 2.0, y), v(446.0 - i as f32 * 2.0, y - 8.0), 1.0, fold);
+    // Abdomen: overlapping chitin segments trailing down to the lower right.
+    for i in 0..6 {
+        let t = i as f32;
+        let ctr = v(430.0 + t * 38.0, 300.0 + t * 20.0);
+        let r = v(120.0 - t * 12.0, 54.0 - t * 4.0);
+        c.painted(&move |p| sd_ellipse(p, ctr, r), &pshade(mul(shell, 0.9 - t * 0.04), ctr, r.x), 5.0, rim, rdir, 10.0);
+        c.flat(&move |p| (sd_ellipse(p, ctr + v(-6.0, 0.0), r * 0.92).abs() - 1.4).max(-(p.x - ctr.x + r.x * 0.2)), band, 0.0);
     }
-    let cc = v(372.0, 330.0);
-    c.flat(&move |p| sd_circle(p, cc, 34.0), mul(body, 0.35), 3.0);
-    c.glow(&move |p| sd_circle(p, cc, 26.0), [1.0, 0.2, 0.15], 0.6, 26.0);
-    c.shape(&move |p| sd_circle(p, cc, 26.0), &move |p| mix([1.0, 0.5, 0.45], [0.45, 0.0, 0.04], ((p - cc - v(-10.0, -10.0)).length() / 38.0).clamp(0.0, 1.0)), 4.0);
-    c.flat(&move |p| sd_ellipse(p, cc + v(-10.0, -12.0), v(8.0, 5.0)), [1.0, 0.94, 0.92], 0.0);
-    // Hood: far lappet (left, foreshortened), main hood, near lappet (right).
-    let far_lap = vec![v(150.0, 170.0), v(280.0, 60.0), v(300.0, 200.0), v(220.0, 270.0)];
-    c.painted(&|p| sd_poly(p, &far_lap) - 4.0, &pshade(mul(body, 0.85), v(240.0, 170.0), 100.0), 6.0, rim, rdir, 12.0);
-    let hood = vec![v(190.0, 150.0), v(350.0, -40.0), v(540.0, 120.0), v(500.0, 236.0), v(360.0, 196.0), v(232.0, 236.0)];
-    c.painted(&|p| sd_poly(p, &hood) - 6.0, &pshade(mul(body, 1.2), v(370.0, 100.0), 180.0), 8.0, rim, rdir, 24.0);
-    let near_lap = vec![v(430.0, 60.0), v(600.0, 130.0), v(560.0, 270.0), v(470.0, 230.0)];
-    c.painted(&|p| sd_poly(p, &near_lap) - 5.0, &pshade(mul(body, 1.1), v(520.0, 150.0), 110.0), 7.0, rim, rdir, 18.0);
-    // Fold lines: long creases running down from the crown, and
-    // short hatching in the folds' shadow.
-    for (a, b) in [(v(350.0, -20.0), v(300.0, 200.0)), (v(360.0, -10.0), v(400.0, 190.0)), (v(340.0, 10.0), v(250.0, 200.0)), (v(470.0, 80.0), v(520.0, 240.0)), (v(500.0, 100.0), v(570.0, 200.0)), (v(260.0, 90.0), v(250.0, 230.0))] {
-        ink(&mut c, a, b, 1.2, fold);
+    // Hood: a domed carapace blended with two flared lappets.
+    let hood = |p: Vec2| {
+        let dome = sd_ellipse(p, v(330.0, 150.0), v(215.0, 130.0));
+        let lw = sd_chain(p, &[v(150.0, 150.0), v(70.0, 200.0), v(20.0, 250.0)], 56.0, 6.0);
+        let rw = sd_chain(p, &[v(510.0, 150.0), v(590.0, 190.0), v(634.0, 240.0)], 56.0, 6.0);
+        smin(smin(dome, lw, 50.0), rw, 50.0).max(-(p.y - 235.0 - (p.x - 330.0).abs() * 0.1) * 0.0)
+    };
+    c.painted(&hood, &pshade(shell, v(330.0, 80.0), 190.0), 7.0, rim, rdir, 22.0);
+    // Growth ridges: concentric arcs on the dome, plus radial ribs.
+    for k in 1..6 {
+        let f = k as f32 / 6.0;
+        let pts = arc(v(330.0, 205.0), 200.0 * f + 14.0, 150.0 * f + 10.0, 3.35, 6.07, 18);
+        c.painted(&|p| sd_chain(p, &pts, 3.4, 3.4), &|_| mul(band, 0.75 + f * 0.3), 1.2, rim, rdir, 3.0);
     }
-    for i in 0..8 {
-        let x = 300.0 + i as f32 * 12.0;
-        ink(&mut c, v(x, 150.0 + i as f32 * 3.0), v(x + 6.0, 176.0 + i as f32 * 3.0), 0.5, fold);
+    for k in 0..9 {
+        let a = 3.45 + k as f32 * 0.27;
+        ink(&mut c, v(330.0 + a.cos() * 40.0, 205.0 + a.sin() * 30.0), v(330.0 + a.cos() * 205.0, 205.0 + a.sin() * 148.0), 0.8, mul(shell, 0.4));
     }
-    // Rim seam along the hood's lower edge.
-    for (a, b) in [(v(240.0, 226.0), v(360.0, 186.0)), (v(360.0, 186.0), v(496.0, 224.0))] {
-        ink(&mut c, a, b, 1.0, mul(body, 1.5));
+    // Face mask under the hood: pale bumpy dome, ringed eye spots, the mouth.
+    let face = |p: Vec2| sd_ellipse(p, v(330.0, 250.0), v(112.0, 82.0));
+    c.painted(&face, &pshade(pale, v(300.0, 220.0), 110.0), 6.0, rim, rdir, 14.0);
+    for (x, y, r) in [(262.0f32, 214.0f32, 6.0f32), (398.0, 214.0, 6.0), (292.0, 198.0, 4.0), (368.0, 198.0, 4.0), (330.0, 192.0, 5.0)] {
+        c.flat(&move |p| sd_circle(p, v(x, y), r), mul(pale, 0.82), 1.0);
     }
-    // Eye spots along the underside, larger on the near side.
-    for i in 0..5 {
-        for sx in [-1.0f32, 1.0] {
-            let spread = if sx > 0.0 { 1.0 } else { 0.7 };
-            let e = v(360.0 + sx * spread * (150.0 - i as f32 * 24.0), 220.0 + i as f32 * 28.0 - (if i == 0 { 20.0 } else { 0.0 }));
-            let r = (15.0 - i as f32 * 1.6) * if sx > 0.0 { 1.0 } else { 0.8 };
-            c.glow(&move |p| sd_circle(p, e, r), [1.0, 0.8, 0.25], 0.5, 14.0);
-            c.flat(&move |p| sd_circle(p, e, r * 1.25), mul(body, 0.4), 1.5);
-            c.flat(&move |p| sd_circle(p, e, r), [1.0, 0.82, 0.25], 1.5);
-            c.flat(&move |p| sd_circle(p, e, r * 0.38), [0.2, 0.05, 0.05], 0.0);
-        }
+    for sx in [-1.0f32, 1.0] {
+        let e = v(330.0 + sx * 56.0, 244.0);
+        c.glow(&move |p| sd_circle(p, e, 13.0), [1.0, 0.8, 0.25], 0.55, 22.0);
+        c.flat(&move |p| sd_circle(p, e, 16.0), mul(shell, 0.4), 2.0);
+        c.flat(&move |p| sd_circle(p, e, 11.0), [1.0, 0.85, 0.3], 1.2);
+        c.flat(&move |p| sd_circle(p, e, 4.5), [0.2, 0.04, 0.05], 0.0);
     }
-    // Front whip sweeping across the near side.
-    draw_whip(&mut c, -1.0);
+    let mc = v(330.0, 288.0);
+    c.flat(&move |p| sd_ellipse(p, mc, v(54.0, 34.0)), [0.07, 0.02, 0.04], 3.0);
+    for k in 0..14 {
+        let a = k as f32 / 14.0 * std::f32::consts::TAU;
+        let (ca, sa) = (a.cos(), a.sin());
+        let tooth = vec![mc + v(ca * 50.0, sa * 31.0), mc + v(ca * 40.0 - sa * 4.0, sa * 24.0 + ca * 3.0), mc + v(ca * 38.0 + sa * 4.0, sa * 23.0 - ca * 3.0)];
+        c.flat(&|p| sd_poly(p, &tooth), [0.95, 0.92, 0.85], 0.8);
+    }
+    c.glow(&move |p| sd_circle(p, mc, 17.0), [1.0, 0.2, 0.15], 0.7, 24.0);
+    c.shape(&move |p| sd_circle(p, mc, 17.0), &move |p| mix([1.0, 0.55, 0.5], [0.45, 0.0, 0.05], ((p - mc - v(-6.0, -6.0)).length() / 24.0).clamp(0.0, 1.0)), 3.0);
+    c.flat(&move |p| sd_ellipse(p, mc + v(-6.0, -7.0), v(5.0, 3.0)), [1.0, 0.95, 0.93], 0.0);
+    // Whips last: out of the hood's flared edges, in full view.
+    for (side, up) in [(1.0f32, -0.62f32), (-1.0, 0.3)] {
+        let b = v(320.0 + side * 190.0, 232.0);
+        c.flat(&move |p| sd_circle(p, b, 22.0), mul(shell, 0.5), 3.0);
+        draw_whip(&mut c, side, up);
+    }
     c.image()
 }
 
@@ -912,7 +958,10 @@ fn angel_splinter() -> ColorImage {
     c.image()
 }
 
-/// The baked textures (built once, on the first battle frame).
+/// Strips per big illustration on the web bake.
+const BAKE_STRIPS: usize = 10;
+
+/// The baked textures (built once, from the first frame after mission load).
 pub struct Art {
     pilots: HashMap<u32, TextureHandle>,
     evas: [TextureHandle; 2],
@@ -921,6 +970,8 @@ pub struct Art {
     /// baked one per frame from the first battle frame.
     big: HashMap<String, TextureHandle>,
     pending: Vec<(String, fn(u32) -> ColorImage, u32)>,
+    /// The web job in progress: its strips so far.
+    strips: Vec<ColorImage>,
     #[cfg(not(target_arch = "wasm32"))]
     baked: Option<std::sync::mpsc::Receiver<(String, ColorImage)>>,
     left: usize,
@@ -964,6 +1015,7 @@ impl Art {
             evas: [ctx.load_texture("cutin-eva-0", eva(0), opt), ctx.load_texture("cutin-eva-1", eva(1), opt)],
             big: HashMap::new(),
             pending,
+            strips: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             baked,
             left,
@@ -987,10 +1039,24 @@ impl Art {
                 self.left = self.left.saturating_sub(1);
             }
         }
-        if let Some((name, f, arg)) = self.pending.pop() {
-            let tex = ctx.load_texture(format!("cutin-{name}"), f(arg), TextureOptions::LINEAR);
-            self.big.insert(name, tex);
-            self.left = self.left.saturating_sub(1);
+        // Web: one strip of the current illustration per frame, so no frame
+        // pays for more than 1/BAKE_STRIPS of it.
+        if let Some((name, f, arg)) = self.pending.last().cloned() {
+            let i = self.strips.len();
+            STRIP.with(|s| s.set((i, BAKE_STRIPS)));
+            let part = f(arg);
+            STRIP.with(|s| s.set((0, 1)));
+            self.strips.push(part);
+            if self.strips.len() == BAKE_STRIPS {
+                let w = self.strips[0].size[0];
+                let h = self.strips.iter().map(|p| p.size[1]).sum();
+                let pixels = self.strips.drain(..).flat_map(|p| p.pixels).collect();
+                let img = ColorImage { size: [w, h], source_size: egui::Vec2::new(w as f32, h as f32), pixels };
+                let tex = ctx.load_texture(format!("cutin-{name}"), img, TextureOptions::LINEAR);
+                self.big.insert(name, tex);
+                self.pending.pop();
+                self.left = self.left.saturating_sub(1);
+            }
         }
     }
 
@@ -1047,6 +1113,23 @@ mod tests {
             eprintln!("bake {name}: {:.0} ms", t.elapsed().as_secs_f32() * 1000.0);
         }
         eprintln!("bake total: {:.0} ms", all.elapsed().as_secs_f32() * 1000.0);
+    }
+
+    #[test]
+    fn strips_match_whole() {
+        let whole = mass_closeup();
+        let mut pixels = Vec::new();
+        let mut worst = 0.0f32;
+        for i in 0..BAKE_STRIPS {
+            STRIP.with(|s| s.set((i, BAKE_STRIPS)));
+            let t = std::time::Instant::now();
+            let part = mass_closeup();
+            worst = worst.max(t.elapsed().as_secs_f32() * 1000.0);
+            pixels.extend(part.pixels);
+        }
+        STRIP.with(|s| s.set((0, 1)));
+        eprintln!("mass worst strip: {worst:.0} ms");
+        assert_eq!(pixels, whole.pixels);
     }
 
     #[test]

@@ -154,6 +154,11 @@ impl Magi {
     }
 
     /// Remember the camera of the frame so world tags line up next frame.
+    /// The phase wipe is still to play: display-side hold on the enemy turn.
+    pub fn wipe_pending(&self, mission: &Mission) -> bool {
+        self.phases.wipe_pending(mission)
+    }
+
     /// Whether a death cross is on screen: the phase wipe waits for it.
     pub fn set_cross(&mut self, up: bool) {
         self.cross_up = up;
@@ -204,6 +209,14 @@ impl Magi {
             self.pattern_t = (self.pattern_t - dt).max(0.0);
             self.emergency_t = (self.emergency_t - dt).max(0.0);
         }
+        // Start the illustration bake as soon as the mission is up (the
+        // intro and menus), not on the first battle frame.
+        if self.art.is_none() {
+            self.art = Some(art::Art::bake(ctx, mission.pilots.iter().map(|p| p.id)));
+        }
+        if let Some(art) = &mut self.art {
+            art.step(ctx);
+        }
         if !battle {
             return;
         }
@@ -213,12 +226,6 @@ impl Magi {
         let view_rect = Rect::from_min_max(screen.min, Pos2::new(screen.max.x - HUD_WIDTH, screen.max.y));
         if view_rect.width() < 120.0 || view_rect.height() < 120.0 {
             return;
-        }
-        if self.art.is_none() {
-            self.art = Some(art::Art::bake(ctx, mission.pilots.iter().map(|p| p.id)));
-        }
-        if let Some(art) = &mut self.art {
-            art.step(ctx);
         }
         let painter = ctx
             .layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("magi-overlay")))
@@ -241,8 +248,12 @@ impl Magi {
         let result = self.phases.result_visible();
         if !result && !self.full_frame() {
             self.tags(painter, mission, screen, player, enemy, s);
-            let votes = votes(mission, player, enemy, limb);
-            self.magi_panel(painter, view_rect, &votes, mission, s);
+            // The panel has nothing to say during a kill (it would sit on
+            // RESOLUTION PENDING): hide it until the cross is gone.
+            if !self.cross_up {
+                let votes = votes(mission, player, enemy, limb);
+                self.magi_panel(painter, view_rect, &votes, mission, s);
+            }
         }
         if let Some(m) = mission.mech(player) {
             if let Some(pilot) = m.pilot_id.and_then(|id| mission.pilot(id)) {

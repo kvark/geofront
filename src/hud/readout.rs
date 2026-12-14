@@ -42,6 +42,8 @@ struct Card {
 #[derive(Default)]
 pub struct Readouts {
     pops: Vec<Pop>,
+    /// Pause between one queued number and the next.
+    gap: f32,
     card: Option<Card>,
 }
 
@@ -104,6 +106,13 @@ impl Readouts {
         } else {
             (format!("{dmg}"), Color32::WHITE)
         };
+        // A kill shows the DESTROYED plate alone: whatever was queued (a
+        // BLOCKED stamp, an earlier number) is dropped, and so is the number.
+        if destroyed {
+            self.pops.clear();
+            self.gap = 0.0;
+        }
+        let text = if destroyed { String::new() } else { text };
         self.pops.push(Pop {
             world,
             text,
@@ -147,14 +156,23 @@ impl Readouts {
     }
 
     pub fn tick(&mut self, dt: f32) {
-        for p in &mut self.pops {
+        // Numbers come out one at a time with a short gap; the queue runs
+        // faster the longer it is.
+        let pops_len = self.pops.len();
+        if self.gap > 0.0 {
+            self.gap -= dt;
+        } else if let Some(p) = self.pops.first_mut() {
+            let queued = pops_len > 1;
             if p.delay > 0.0 {
                 p.delay -= dt;
             } else {
-                p.age += dt;
+                p.age += dt * if queued { 1.8 } else { 1.0 };
+            }
+            if self.pops[0].age >= POP_SECS {
+                self.pops.remove(0);
+                self.gap = 0.14;
             }
         }
-        self.pops.retain(|p| p.age < POP_SECS);
         if let Some(c) = &mut self.card {
             if c.delay > 0.0 {
                 c.delay -= dt;
@@ -177,7 +195,7 @@ impl Readouts {
         if let Some(m) = unit {
             self.diagram(p, view, m, s, clock);
         }
-        for pop in self.pops.iter().filter(|q| q.delay <= 0.0) {
+        for pop in self.pops.iter().take(1).filter(|q| q.delay <= 0.0 && self.gap <= 0.0) {
             self.pop(p, pop, s, project, view);
         }
         if let Some(c) = self.card.as_ref().filter(|c| c.delay <= 0.0) {
@@ -209,7 +227,8 @@ impl Readouts {
             })
             .fold(p.layout_no_wrap(pop.text.clone(), FontId::proportional(size), Color32::WHITE).size().x * 0.5, f32::max)
             + 8.0 * s;
-        let above = size * 1.15 + pop.stamps.len() as f32 * 34.0 * s + 12.0 * s;
+        let num_h = if pop.text.is_empty() { size * 0.25 } else { size * 1.15 };
+        let above = num_h + pop.stamps.len() as f32 * 34.0 * s + 12.0 * s;
         let magi = Rect::from_min_size(view.min, Vec2::new(330.0 * s, 170.0 * s));
         let left = base + Vec2::new(-90.0 * s, -rise * s);
         let flip = left.x - half < view.min.x || magi.expand(half).contains(left);
@@ -222,8 +241,10 @@ impl Readouts {
         }
         let col = with_alpha(pop.col, fade);
         // Hard drop shadow, then the number.
-        slanted(p, pos + Vec2::new(3.0 * s, 3.0 * s), &pop.text, size, with_alpha(Color32::BLACK, fade * 0.9), Align2::CENTER_BOTTOM);
-        slanted(p, pos, &pop.text, size, col, Align2::CENTER_BOTTOM);
+        if !pop.text.is_empty() {
+            slanted(p, pos + Vec2::new(3.0 * s, 3.0 * s), &pop.text, size, with_alpha(Color32::BLACK, fade * 0.9), Align2::CENTER_BOTTOM);
+            slanted(p, pos, &pop.text, size, col, Align2::CENTER_BOTTOM);
+        }
         // Stamps stack above the number and slam in with a little shake.
         for (i, (txt, c)) in pop.stamps.iter().enumerate() {
             let k = ease_out((t - 0.05 * i as f32) / 0.12);
@@ -232,7 +253,7 @@ impl Readouts {
             }
             let shake = (t * 70.0).sin() * 3.0 * s * (1.0 - t / 0.35).max(0.0);
             let sz = stamp_sz(txt) * (1.6 - 0.6 * k);
-            let y = pos.y - size * 1.15 - i as f32 * 34.0 * s;
+            let y = pos.y - num_h - i as f32 * 34.0 * s;
             // DESTROYED is the lethal beat: solid red plate, white text, full
             // opacity (the result card shows only a small tag for it).
             let kill = *txt == "DESTROYED";

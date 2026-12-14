@@ -1970,7 +1970,7 @@ pub fn combat_rig(
         // lens when the street is too short to back off far enough.
         let top = c + Vec3::Y * 12.0;
         // Back off in whichever direction the open street allows the most
-        // room (the battle's own axis first), up to 24 m.
+        // room (the battle's own axis first), up to 40 m.
         let mut best = (f32::MIN, c);
         for i in 0..17 {
             let dir = if i == 0 {
@@ -1979,7 +1979,7 @@ pub fn combat_rig(
                 let t = std::f32::consts::TAU * i as f32 / 16.0;
                 Vec3::new(t.cos(), 0.0, t.sin())
             };
-            let e = clear_of_lamps(c, pull_into_street(c, c + dir * 24.0));
+            let e = clear_of_lamps(c, pull_into_street(c, c + dir * 40.0));
             let d = Vec2::new(e.x - c.x, e.z - c.z).length();
             // Skip lines of sight through a living unit: up close it fills
             // the lens with dithered armour.
@@ -2005,22 +2005,19 @@ pub fn combat_rig(
         let fov_h = 2.0 * (17.5 / dh).atan();
         let vis = (view.aspect * (1.0 - view.hud_frac)).max(0.5);
         let fov_w = 2.0 * ((6.5 / dh) / vis).atan();
-        if fov_h.max(fov_w) > 2.0 {
-            // Street too short to back off: stay at the street's end and rise
-            // (the least that fits the whole cross in a comfortable lens),
-            // pitching down. The pillar sits on the screen's vertical centre
-            // line (no sideways HUD shift), so it stays vertical on screen.
-            let back = Vec3::new(eye.x - c.x, 0.0, eye.z - c.z).normalize_or_zero();
-            let d = dh;
-            let span = |r: f32| ((r + 1.0) / d).atan() - ((r - 25.0) / d).atan();
-            let rise = (18..=40).map(|r| r as f32).find(|&r| span(r) * 1.1 <= 1.6).unwrap_or(40.0);
-            let eye = Vec3::new(c.x, c.y + rise, c.z) + back * d;
-            let a_top = ((rise - 25.0) / d).atan();
-            let a_base = ((rise + 1.0) / d).atan();
-            let mid = 0.5 * (a_top + a_base);
-            let dir = -back * mid.cos() - Vec3::Y * mid.sin();
-            let fov = ((a_base - a_top) * 1.1).max(fov_w).clamp(1.0, 2.0);
-            return CamRig { eye, focus: eye + dir * d, fov };
+        if fov_h.max(fov_w) > 1.9 {
+            // Street too short to back off: keep the camera level (no
+            // pitch, so no keystone and the pillar stays vertical) with a
+            // wide lens, and raise the eye so the pillar top and the crossbar
+            // fill the frame; the base, hidden behind the units, drops off
+            // the bottom edge.
+            let fov = fov_w.max(1.9).min(2.1);
+            let r = (25.4 - dh * (0.92 * fov * 0.5).tan()).max(12.0);
+            eye.y = c.y + r;
+            let ctr = Vec3::new(c.x, eye.y, c.z);
+            let reach = (fov * 0.5).tan() * view.aspect * dh;
+            let shift = side * (view.hud_frac * reach);
+            return CamRig { eye: eye + shift * 0.35, focus: ctr + shift, fov };
         }
         let fov = fov_h.max(fov_w).clamp(1.0, 2.0);
         let reach = (fov * 0.5).tan() * view.aspect * (eye - top).length();

@@ -168,8 +168,42 @@ impl CutIn {
         let w = view.width();
         let h = full.height();
         let angel = card.angel.is_some();
-        let bg = if angel { Color32::from_rgba_unmultiplied(40, 6, 14, (235.0 * vis) as u8) } else { Color32::from_rgba_unmultiplied(22, 10, 34, (235.0 * vis) as u8) };
-        p.rect_filled(view, 0.0, bg);
+        // Painted backdrop, a different sky per unit: gradient sky, a glow on
+        // the horizon, and drifting smoke wisps.
+        let (top, bot, glow, smoke): ([f32; 3], [f32; 3], [f32; 3], [f32; 3]) = match (card.angel, card.mech_id % 2) {
+            (Some(AlienKind::Mass), _) => ([0.07, 0.01, 0.03], [0.50, 0.10, 0.07], [1.0, 0.45, 0.25], [0.16, 0.04, 0.04]),
+            (Some(_), _) => ([0.09, 0.02, 0.16], [0.60, 0.12, 0.45], [1.0, 0.5, 0.8], [0.2, 0.06, 0.2]),
+            (None, 0) => ([0.10, 0.05, 0.24], [0.90, 0.43, 0.27], [1.0, 0.82, 0.47], [0.16, 0.08, 0.2]),
+            (None, _) => ([0.03, 0.12, 0.24], [0.27, 0.67, 0.78], [0.78, 0.94, 1.0], [0.08, 0.16, 0.24]),
+        };
+        let col = |c: [f32; 3], a: f32| Color32::from_rgba_unmultiplied((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8, (a * 255.0) as u8);
+        let pm = |c: [f32; 3], a: f32| Color32::from_rgba_premultiplied((c[0] * a * 255.0) as u8, (c[1] * a * 255.0) as u8, (c[2] * a * 255.0) as u8, (a * 255.0) as u8);
+        let mut sky = epaint::Mesh::default();
+        let a_bg = 0.95 * vis;
+        for (pos, c) in [(view.left_top(), top), (view.right_top(), top), (view.right_bottom(), bot), (view.left_bottom(), bot)] {
+            sky.colored_vertex(pos, pm(c, a_bg));
+        }
+        sky.add_triangle(0, 1, 2);
+        sky.add_triangle(0, 2, 3);
+        p.add(Shape::mesh(sky));
+        // Horizon glow behind the head.
+        for k in 0..6 {
+            let rr = (0.15 + 0.07 * k as f32) * w;
+            p.circle_filled(view.center() + Vec2::new(w * 0.12, view.height() * 0.22), rr, col(glow, 0.05 * vis));
+        }
+        // Smoke: chains of soft circles drifting left, a different set per unit.
+        let seed = card.mech_id as f32 * 1.7 + if angel { 9.0 } else { 0.0 };
+        for k in 0..6 {
+            let fk = k as f32;
+            let y0 = view.min.y + view.height() * (0.15 + ((seed + fk) * 0.618).fract() * 0.75);
+            let x0 = view.min.x + w * (((seed + fk * 1.3) * 0.37).fract() * 1.2 - 0.1) - self.t * 40.0 * s * (1.0 + fk * 0.2);
+            for j in 0..9 {
+                let fj = j as f32;
+                let c = Pos2::new(x0 + fj * w * 0.055, y0 + (fj * 0.7 + seed + fk).sin() * view.height() * 0.035);
+                let rr = (16.0 + fj * 4.5 + fk * 2.0) * s;
+                p.circle_filled(c, rr, col(smoke, 0.16 * vis));
+            }
+        }
         // Radial speed lines: from behind the head, then from the muzzle.
         let c = if second { view.right_top() + Vec2::new(-w * 0.05, h * 0.05) } else { view.center() + Vec2::new(w * 0.12, -h * 0.08) };
         let lt = if second { self.t - SPLIT } else { self.t };

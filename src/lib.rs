@@ -693,6 +693,7 @@ impl Game {
         // Play enemy actions one-by-one so walks/punches read as a turn.
         if self.view_mode == render::ViewMode::Battle
             && self.mission.phase == combat::TurnPhase::Enemy
+            && !self.magi.wipe_pending(&self.mission)
         {
             self.enemy_step_timer -= dt;
             if self.enemy_step_timer <= 0.0 {

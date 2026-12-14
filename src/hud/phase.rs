@@ -133,6 +133,12 @@ impl Phases {
         slanted(p, c + Vec2::new(0.0, r * 0.12), &turn.to_string(), 26.0 * s * (r / (30.0 * s)), with_alpha(Color32::WHITE, fade), Align2::CENTER_CENTER);
     }
 
+    /// The turn's wipe has not finished (or not yet started): the enemy
+    /// phase waits for it, so the banner lands before the first Angel acts.
+    pub fn wipe_pending(&self, mission: &Mission) -> bool {
+        self.end.is_none() && (self.wipe.is_some() || self.last != Some((mission.phase == TurnPhase::Player, mission.turn)))
+    }
+
     /// A phase wipe is on screen.
     pub fn wipe_visible(&self) -> bool {
         !self.busy && self.wipe.is_some_and(|(_, _, age)| age > 0.0)
