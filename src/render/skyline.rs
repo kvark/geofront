@@ -112,50 +112,6 @@ pub fn spawn_cavern(engine: &mut blade_engine::Engine) -> blade_engine::ObjectHa
     engine.add_object_with_model("geofront-cavern", model, transform(Vec3::ZERO), blade_engine::DynamicInput::Empty)
 }
 
-/// Möller-Trumbore: distance along 'dir' to the triangle, if it is hit.
-fn ray_tri(o: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
-    let (e1, e2) = (b - a, c - a);
-    let p = dir.cross(e2);
-    let det = e1.dot(p);
-    if det.abs() < 1e-9 {
-        return None;
-    }
-    let inv = 1.0 / det;
-    let t0 = o - a;
-    let u = t0.dot(p) * inv;
-    if !(0.0..=1.0).contains(&u) {
-        return None;
-    }
-    let q = t0.cross(e1);
-    let v = dir.dot(q) * inv;
-    if v < 0.0 || u + v > 1.0 {
-        return None;
-    }
-    let t = e2.dot(q) * inv;
-    (t > 1e-4).then_some(t)
-}
-
-/// Ray hits against the city's solid triangles: 'f' sees (distance) for each.
-fn city_hits(o: Vec3, dir: Vec3, mut f: impl FnMut(f32)) {
-    MODELS.with(|cell| {
-        let cache = cell.borrow();
-        let Some((sky, _)) = cache.as_ref() else {
-            return;
-        };
-        for (_, mesh) in sky.city.layers() {
-            if mesh.hull {
-                continue;
-            }
-            for t in mesh.indices.chunks_exact(3) {
-                let (a, b, c) = (mesh.verts[t[0] as usize].pos, mesh.verts[t[1] as usize].pos, mesh.verts[t[2] as usize].pos);
-                if let Some(d) = ray_tri(o, dir, a, b, c) {
-                    f(d);
-                }
-            }
-        }
-    });
-}
-
 /// Coarse height map of the city (1 m cells, max solid height per cell),
 /// built once from the city triangles. Sight tests march it instead of
 /// ray-casting every triangle, so a vantage search costs milliseconds.

@@ -20,6 +20,8 @@ struct Pop {
     stamps: Vec<(&'static str, Color32)>,
     col: Color32,
     big: bool,
+    /// Identical results merged into this one ('BLOCKED x3').
+    count: u32,
     delay: f32,
     age: f32,
 }
@@ -113,15 +115,28 @@ impl Readouts {
             self.gap = 0.0;
         }
         let text = if destroyed { String::new() } else { text };
-        self.pops.push(Pop {
-            world,
-            text,
-            stamps,
-            col,
-            big: crit || core || destroyed,
-            delay: 0.38,
-            age: 0.0,
-        });
+        // A run of the same result (BLOCKED, BLOCKED, ...) is one stamp with a
+        // count, not a queue to sit through.
+        let merged = match self.pops.last_mut() {
+            Some(last) if !destroyed && last.text == text && last.stamps.len() == stamps.len() && last.stamps.iter().zip(&stamps).all(|(x, y)| x.0 == y.0) && last.age < POP_SECS * 0.5 => {
+                last.count += 1;
+                last.age = last.age.min(0.2);
+                true
+            }
+            _ => false,
+        };
+        if !merged {
+            self.pops.push(Pop {
+                world,
+                text,
+                stamps,
+                col,
+                big: crit || core || destroyed,
+                count: 1,
+                delay: 0.38,
+                age: 0.0,
+            });
+        }
         let (head, head_col) = if destroyed {
             // The bold world stamp says DESTROYED; the card stays terse.
             ("KILL", RED)
@@ -166,11 +181,12 @@ impl Readouts {
             if p.delay > 0.0 {
                 p.delay -= dt;
             } else {
-                p.age += dt * if queued { 1.8 } else { 1.0 };
+                // Long queues run faster still: 1x alone, 1.8x for two, then up to 3.4x.
+                p.age += dt * if queued { 1.8 + 0.8 * (pops_len as f32 - 2.0).clamp(0.0, 2.0) } else { 1.0 };
             }
             if self.pops[0].age >= POP_SECS {
                 self.pops.remove(0);
-                self.gap = 0.14;
+                self.gap = if self.pops.len() > 2 { 0.05 } else { 0.14 };
             }
         }
         if let Some(c) = &mut self.card {
@@ -207,6 +223,7 @@ impl Readouts {
         let Some(base) = project(pop.world) else {
             return;
         };
+        let label = if pop.count > 1 { format!("{} x{}", pop.text, pop.count) } else { pop.text.clone() };
         let t = pop.age;
         // Pop (overshoot), then rise and fall under gravity; fade at the end.
         let scale = 1.0 + 0.9 * (1.0 - t / 0.14).max(0.0) + 0.06 * (t * 30.0).sin() * (1.0 - t / 0.5).max(0.0);
@@ -225,9 +242,9 @@ impl Readouts {
                 let g = p.layout_no_wrap(txt.to_string(), FontId::proportional(stamp_sz(txt)), Color32::WHITE);
                 g.size().x * 0.5 + 24.0 * s
             })
-            .fold(p.layout_no_wrap(pop.text.clone(), FontId::proportional(size), Color32::WHITE).size().x * 0.5, f32::max)
+            .fold(p.layout_no_wrap(label.clone(), FontId::proportional(size), Color32::WHITE).size().x * 0.5, f32::max)
             + 8.0 * s;
-        let num_h = if pop.text.is_empty() { size * 0.25 } else { size * 1.15 };
+        let num_h = if label.is_empty() { size * 0.25 } else { size * 1.15 };
         let above = num_h + pop.stamps.len() as f32 * 34.0 * s + 12.0 * s;
         let magi = Rect::from_min_size(view.min, Vec2::new(330.0 * s, 170.0 * s));
         let left = base + Vec2::new(-90.0 * s, -rise * s);
@@ -241,9 +258,9 @@ impl Readouts {
         }
         let col = with_alpha(pop.col, fade);
         // Hard drop shadow, then the number.
-        if !pop.text.is_empty() {
-            slanted(p, pos + Vec2::new(3.0 * s, 3.0 * s), &pop.text, size, with_alpha(Color32::BLACK, fade * 0.9), Align2::CENTER_BOTTOM);
-            slanted(p, pos, &pop.text, size, col, Align2::CENTER_BOTTOM);
+        if !label.is_empty() {
+            slanted(p, pos + Vec2::new(3.0 * s, 3.0 * s), &label, size, with_alpha(Color32::BLACK, fade * 0.9), Align2::CENTER_BOTTOM);
+            slanted(p, pos, &label, size, col, Align2::CENTER_BOTTOM);
         }
         // Stamps stack above the number and slam in with a little shake.
         for (i, (txt, c)) in pop.stamps.iter().enumerate() {
