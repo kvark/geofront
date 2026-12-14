@@ -541,9 +541,9 @@ impl Arena {
         self.fx.cross_pos()
     }
 
-    /// Face standing crosses toward the camera at 'eye'.
-    pub fn face_crosses(&mut self, eye: Vec3) {
-        self.fx.face_crosses(eye);
+    /// Face standing crosses square to a camera looking along 'fwd'.
+    pub fn face_crosses(&mut self, fwd: Vec3) {
+        self.fx.face_crosses(fwd);
     }
 
     pub fn camera_punch(&self) -> f32 {
@@ -1849,6 +1849,12 @@ impl CamSmoother {
     ) -> blade_engine::FrameCamera {
         let base = combat_rig(mission, selected_player, selected_enemy, impact_t, 0.0, view);
         let full = combat_rig(mission, selected_player, selected_enemy, impact_t, punch_t, view);
+        if view.cross.is_some() {
+            // Kill: a hard cut to the level cross framing (no damped glide,
+            // whose pitch on the way would shear the cross).
+            self.state = Some((base, Vec3::ZERO, Vec3::ZERO, 0.0));
+            return base.frame();
+        }
         let (mut cur, mut v_eye, mut v_focus, mut v_fov) = self.state.unwrap_or((base, Vec3::ZERO, Vec3::ZERO, 0.0));
         let dt = dt.clamp(0.0, 0.25);
         cur.eye = smooth_damp_vec(cur.eye, base.eye, &mut v_eye, 0.5, dt);

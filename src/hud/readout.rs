@@ -314,7 +314,7 @@ impl Readouts {
 
     fn card(&self, p: &Painter, view: Rect, c: &Card, s: f32) {
         let w = 214.0 * s;
-        let h = 86.0 * s;
+        let h = 94.0 * s;
         let slide = (1.0 - ease_out(c.age / SLIDE)) + ease_out((c.age - (CARD_SECS - SLIDE)) / SLIDE);
         let r = Rect::from_min_size(
             // Bottom right, unless it would overlap the sync gauge and unit
@@ -332,13 +332,13 @@ impl Readouts {
         if let Some(t) = c.tag {
             condensed(p, Pos2::new(r.max.x - 10.0 * s, r.min.y + 6.0 * s), Align2::RIGHT_TOP, t, 11.0 * s, 0.8, 1, c.head_col);
         }
-        p.text(Pos2::new(r.min.x + 10.0 * s, r.min.y + 28.0 * s), Align2::LEFT_TOP, &c.who, FontId::monospace(8.5 * s), AMBER_DIM);
+        p.text(Pos2::new(r.min.x + 10.0 * s, r.min.y + 31.0 * s), Align2::LEFT_TOP, &c.who, FontId::monospace(8.5 * s), AMBER_DIM);
         let dmg = if c.head == "BLOCKED" { "0".to_string() } else { format!("-{}", c.dmg) };
-        condensed(p, Pos2::new(r.min.x + 10.0 * s, r.min.y + 38.0 * s), Align2::LEFT_TOP, &dmg, 28.0 * s, 0.75, 2, Color32::WHITE);
+        condensed(p, Pos2::new(r.min.x + 10.0 * s, r.min.y + 45.0 * s), Align2::LEFT_TOP, &dmg, 28.0 * s, 0.75, 2, Color32::WHITE);
         // Limb bar: before (dim) and after.
         let bx = r.min.x + 84.0 * s;
-        let bar = Rect::from_min_size(Pos2::new(bx, r.min.y + 52.0 * s), Vec2::new(r.max.x - bx - 10.0 * s, 8.0 * s));
-        p.text(Pos2::new(bx, r.min.y + 40.0 * s), Align2::LEFT_TOP, format!("{}  {}% > {}%", limb_label(c.limb), c.limb_before, c.limb_after), FontId::monospace(8.5 * s), AMBER);
+        let bar = Rect::from_min_size(Pos2::new(bx, r.min.y + 59.0 * s), Vec2::new(r.max.x - bx - 10.0 * s, 8.0 * s));
+        p.text(Pos2::new(bx, r.min.y + 47.0 * s), Align2::LEFT_TOP, format!("{}  {}% > {}%", limb_label(c.limb), c.limb_before, c.limb_after), FontId::monospace(8.5 * s), AMBER);
         p.rect_filled(bar, 0.0, Color32::from_rgb(20, 14, 6));
         let fill = |pct: u8| Rect::from_min_size(bar.min, Vec2::new(bar.width() * pct as f32 / 100.0, bar.height()));
         p.rect_filled(fill(c.limb_before), 0.0, with_alpha(RED, 0.55));
@@ -348,7 +348,7 @@ impl Readouts {
             let d = b as i32 - a as i32;
             let col = if d < 0 { RED } else if d > 0 { CYAN } else { AMBER_DIM };
             p.text(
-                Pos2::new(bx, r.min.y + 64.0 * s),
+                Pos2::new(bx, r.min.y + 72.0 * s),
                 Align2::LEFT_TOP,
                 format!("SYNC {a}% > {b}%  ({d:+})"),
                 FontId::monospace(8.5 * s),

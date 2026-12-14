@@ -44,7 +44,8 @@ impl Phases {
         }
     }
 
-    pub fn observe(&mut self, mission: &Mission, dt: f32) {
+    /// 'busy': a cut-in is on screen, so a pending wipe waits for it.
+    pub fn observe(&mut self, mission: &Mission, dt: f32, busy: bool) {
         if self.evas_at_start == 0 {
             self.evas_at_start = mission.mechs.iter().filter(|m| m.team == Team::Player).count();
         }
@@ -59,7 +60,9 @@ impl Phases {
             self.wipe = None;
         }
         if let Some((_, _, age)) = &mut self.wipe {
-            *age += dt;
+            if !busy {
+                *age += dt;
+            }
             if *age > WIPE_SECS {
                 self.wipe = None;
             }
@@ -205,8 +208,11 @@ impl Phases {
             }
             // The pilot's Eva bust, ghosted at the slot's right end.
             if let (Some(art), Some(m)) = (art, mission.mechs.iter().find(|m| m.pilot_id == Some(pl.id))) {
-                let eh = bh * 0.8;
-                let er = Rect::from_min_size(Pos2::new(x0 + slot - 14.0 * s - eh * 260.0 / 230.0, br.max.y - eh), Vec2::new(eh * 260.0 / 230.0, eh));
+                // Right of the name / sync column (about 110 pt wide), never under it.
+                let ex = br.max.x + 122.0 * s;
+                let room = (x0 + slot - 10.0 * s - ex).max(0.0);
+                let eh = (bh * 0.8).min(room * 230.0 / 260.0);
+                let er = Rect::from_min_size(Pos2::new(ex, br.max.y - eh), Vec2::new(eh * 260.0 / 230.0, eh));
                 let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
                 p.image(art.eva(m.id).id(), er, uv, Color32::from_white_alpha((150.0 * a) as u8));
             }

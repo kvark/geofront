@@ -846,7 +846,8 @@ impl Game {
         };
 
         self.magi.set_camera(&camera);
-        self.arena.face_crosses(glam::Vec3::from(camera.transform.position));
+        let o = camera.transform.orientation;
+        self.arena.face_crosses(glam::Quat::from_xyzw(o.v.x, o.v.y, o.v.z, o.s) * -glam::Vec3::Z);
         self.engine.render(
             &camera,
             &primitives,

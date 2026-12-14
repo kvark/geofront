@@ -165,8 +165,10 @@ impl Magi {
     ) {
         self.clock = (self.clock + dt) % 600.0;
         self.cutin.tick(dt);
-        self.readouts.tick(dt);
-        self.phases.observe(mission, dt);
+        // Hold damage numbers and the result card while a full-frame beat
+        // covers the view; hold the phase wipe until any cut-in is done.
+        self.readouts.tick(if self.cutin.full_frame_on() { 0.0 } else { dt });
+        self.phases.observe(mission, dt, self.cutin.remaining() > 0.0);
         let battle = view == ViewMode::Battle;
         let angels = mission.living_mechs(Team::Enemy).filter(|m| m.alien.is_some()).count();
         if battle && (!self.was_battle || angels > self.angels) && angels > 0 {
@@ -216,7 +218,9 @@ impl Magi {
         self.magi_panel(painter, view_rect, &votes, mission, s);
         if let Some(m) = mission.mech(player) {
             if let Some(pilot) = m.pilot_id.and_then(|id| mission.pilot(id)) {
-                self.sync_gauge(painter, view_rect, &m.name, &pilot.name, pilot.sync, pilot.stress, s);
+                if !self.cutin.full_frame_on() {
+                    self.sync_gauge(painter, view_rect, &m.name, &pilot.name, pilot.sync, pilot.stress, s);
+                }
             }
         }
         if self.emergency_on {
