@@ -779,6 +779,33 @@ impl Game {
             .tick(&mut self.engine, &self.mission, self.selected_player, dt);
         self.arena.sync_lights(&mut self.engine, &self.mission);
 
+        // Before the HUD paints, so the first cross frame has the kill camera
+        // and its Eva chevrons.
+        let camera = if self.fly.piloted || self.view_mode != render::ViewMode::Battle {
+            self.fly.camera()
+        } else {
+            self.cam_smoother.step(
+                &self.mission,
+                self.selected_player,
+                self.selected_enemy,
+                self.impact_timer,
+                self.arena.camera_punch(),
+                {
+                    let size = self.window.inner_size();
+                    let w = size.width.max(1) as f32;
+                    render::CamView {
+                        aspect: w / size.height.max(1) as f32,
+                        hud_frac: (360.0 * self.window.scale_factor() as f32 / w).clamp(0.0, 0.5),
+                        push_in: self.magi.push_in(),
+                        cross: self.arena.cross_pos(),
+                        cross_age: self.arena.cross_age(),
+                    }
+                },
+                dt,
+            )
+        };
+
+        self.magi.set_camera(&camera);
         // Before the HUD paints, so the first frame of a kill already hides the tags.
         self.magi.set_cross(self.arena.cross_pos().is_some());
         let raw_input = self.egui_state.take_egui_input(&self.window);
@@ -825,31 +852,6 @@ impl Game {
             .egui_ctx()
             .tessellate(egui_output.shapes, egui_output.pixels_per_point);
 
-        let camera = if self.fly.piloted || self.view_mode != render::ViewMode::Battle {
-            self.fly.camera()
-        } else {
-            self.cam_smoother.step(
-                &self.mission,
-                self.selected_player,
-                self.selected_enemy,
-                self.impact_timer,
-                self.arena.camera_punch(),
-                {
-                    let size = self.window.inner_size();
-                    let w = size.width.max(1) as f32;
-                    render::CamView {
-                        aspect: w / size.height.max(1) as f32,
-                        hud_frac: (360.0 * self.window.scale_factor() as f32 / w).clamp(0.0, 0.5),
-                        push_in: self.magi.push_in(),
-                        cross: self.arena.cross_pos(),
-                        cross_age: self.arena.cross_age(),
-                    }
-                },
-                dt,
-            )
-        };
-
-        self.magi.set_camera(&camera);
         self.magi.set_cross(self.arena.cross_pos().is_some());
         let o = camera.transform.orientation;
         self.arena.face_crosses(glam::Quat::from_xyzw(o.v.x, o.v.y, o.v.z, o.s) * -glam::Vec3::Z);

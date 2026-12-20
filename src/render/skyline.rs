@@ -228,7 +228,7 @@ impl HeightMap {
     fn strict_clear(&self, eye: Vec3, target: Vec3) -> bool {
         let d = target - eye;
         let len = d.length();
-        let steps = (len / 0.5) as usize;
+        let steps = ((len / 0.5) as usize).min(MAX_RAY_STEPS * 4);
         (1..steps).all(|i| {
             let p = eye + d * (i as f32 / steps as f32);
             p.y > self.at(p.x, p.z)
@@ -282,7 +282,7 @@ impl HeightMap {
     fn sight_clear(&self, eye: Vec3, target: Vec3) -> bool {
         let d = target - eye;
         let len = d.length();
-        let steps = (len / 1.5) as usize;
+        let steps = ((len / 1.5) as usize).min(MAX_RAY_STEPS * 4);
         // Stop short of the target so the cross's own street (and the
         // towers lining it) never count against the view.
         (1..steps).all(|i| {
