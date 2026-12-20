@@ -1941,7 +1941,7 @@ fn clear_of_lamps(focus: Vec3, eye: Vec3) -> Vec3 {
 /// Critically damped follow for the battle camera (eye, look-at, fov), so a
 /// new selection, a move or a target change glides instead of cutting. The
 /// impact punch is layered on after the smoothing so it stays sharp.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct CamSmoother {
     state: Option<(CamRig, Vec3, Vec3, f32)>,
 }
