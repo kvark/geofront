@@ -179,6 +179,10 @@ impl Readouts {
 
     /// Keep the DESTROYED plate up while a death cross is on screen.
     pub fn set_hold_kill(&mut self, hold: bool) {
+        // The beat is over: the DESTROYED plate goes with the cross, no fade.
+        if self.hold_kill && !hold {
+            self.pops.retain(|p| !p.stamps.iter().any(|(t, _)| *t == "DESTROYED"));
+        }
         self.hold_kill = hold;
     }
 
