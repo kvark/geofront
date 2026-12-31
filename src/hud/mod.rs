@@ -625,7 +625,22 @@ impl Magi {
             };
             if r.height() > bh * 0.8 {
                 condensed(p, r.center() + Vec2::new(0.0, 2.0 * s), Align2::CENTER_CENTER, verdict, 15.0 * s, 0.72, 2, ink);
-                p.text(r.center_bottom() - Vec2::new(0.0, 2.0 * s), Align2::CENTER_BOTTOM, &v.line, FontId::monospace(8.0 * s), ink);
+                let pos = r.center_bottom() - Vec2::new(0.0, 2.0 * s);
+                let font = FontId::monospace(8.0 * s);
+                let width = p.layout_no_wrap(v.line.clone(), font.clone(), ink).size().x;
+                let available = r.width() - 12.0 * s;
+                if width > available {
+                    // Keep the blocked-target hint readable by condensing it horizontally.
+                    let size = 10.0 * s;
+                    let natural = p
+                        .layout_no_wrap(v.line.clone(), FontId::proportional(size), ink)
+                        .size()
+                        .x;
+                    let sx = ((available - size * 0.018) / natural.max(1.0)).min(0.9);
+                    condensed(p, pos, Align2::CENTER_BOTTOM, &v.line, size, sx, 1, ink);
+                } else {
+                    p.text(pos, Align2::CENTER_BOTTOM, &v.line, font, ink);
+                }
             } else {
                 condensed(p, r.center_bottom() - Vec2::new(0.0, 1.0 * s), Align2::CENTER_BOTTOM, verdict, 12.0 * s, 0.72, 1, ink);
             }
@@ -850,7 +865,11 @@ fn votes(mission: &Mission, player: u32, enemy: u32, limb: LimbKind, plan: &feel
     let outcome = mission.strike_outcome(player, enemy, from, facing);
     if t.at_field > 0 {
         v[2].ok = Some(false);
-        v[2].line = format!("AT FIELD {}/{}", t.at_field, t.at_field_max());
+        v[2].line = if outcome.as_ref().is_some_and(|o| o.blocked && o.hit_chance == 0.0) {
+            format!("AT {}/{} · NEUTRALIZE", t.at_field, t.at_field_max())
+        } else {
+            format!("AT FIELD {}/{}", t.at_field, t.at_field_max())
+        };
     } else {
         v[2].ok = Some(true);
         v[2].line = match outcome {
