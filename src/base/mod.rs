@@ -16,6 +16,7 @@ const MIN_MISSION_FUNDS: u32 = 100;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MissionResult {
+    pub won: bool,
     pub rank: char,
     pub turns: u32,
     pub city_damage: f32,
@@ -43,7 +44,16 @@ pub struct Base {
 }
 
 /// Funds awarded for one ended mission.
-pub(crate) fn mission_funds(rank: char, turns: u32, city_damage: f32, evas_lost: u32) -> u32 {
+pub(crate) fn mission_funds(
+    won: bool,
+    rank: char,
+    turns: u32,
+    city_damage: f32,
+    evas_lost: u32,
+) -> u32 {
+    if !won {
+        return 0;
+    }
     let reward = match rank {
         'S' => FUNDS_S,
         'A' => FUNDS_A,
@@ -78,6 +88,7 @@ impl Base {
             return false;
         }
         let awarded = mission_funds(
+            result.won,
             result.rank,
             result.turns,
             result.city_damage,
@@ -124,12 +135,12 @@ mod tests {
 
     #[test]
     fn mission_funds_depend_on_rank_and_costs() {
-        assert_eq!(mission_funds('S', 3, 0.0, 0), 1000);
-        assert_eq!(mission_funds('A', 3, 0.0, 0), 800);
-        assert_eq!(mission_funds('B', 6, 11.0, 0), 600 - 75 - 22);
-        assert_eq!(mission_funds('C', 4, 10.0, 1), 400 - 25 - 20 - 100);
+        assert_eq!(mission_funds(true, 'S', 3, 0.0, 0), 1000);
+        assert_eq!(mission_funds(true, 'A', 3, 0.0, 0), 800);
+        assert_eq!(mission_funds(true, 'B', 6, 11.0, 0), 600 - 75 - 22);
+        assert_eq!(mission_funds(true, 'C', 4, 10.0, 1), 400 - 25 - 20 - 100);
         assert_eq!(
-            mission_funds('C', u32::MAX, 100.0, u32::MAX),
+            mission_funds(true, 'C', u32::MAX, 100.0, u32::MAX),
             MIN_MISSION_FUNDS
         );
     }
@@ -138,6 +149,7 @@ mod tests {
     fn recording_is_idempotent_until_the_next_mission() {
         let mut base = Base::new();
         let result = MissionResult {
+            won: true,
             rank: 'B',
             turns: 6,
             city_damage: 11.0,
@@ -187,6 +199,7 @@ mod tests {
         let mut m = Mission::new_skirmish();
         m.city_hp = 0.0;
         let result = MissionResult {
+            won: false,
             rank: 'C',
             turns: 34,
             city_damage: 100.0,
@@ -194,6 +207,46 @@ mod tests {
         };
         assert!(base.record(&m, result));
         assert_eq!(base.city_integrity, 0.0);
-        assert_eq!(base.funds, MIN_MISSION_FUNDS);
+        assert_eq!(base.funds, 0);
+    }
+
+    #[test]
+    fn defeat_is_recorded_without_changing_funds() {
+        for rank in ['S', 'A', 'B', 'C'] {
+            assert_eq!(mission_funds(false, rank, 1, 0.0, 0), 0);
+        }
+        // A victory with the same C rank still earns funds.
+        assert_eq!(mission_funds(true, 'C', 3, 0.0, 0), FUNDS_C);
+
+        let mut base = Base::new();
+        assert!(base.record(
+            &won_mission(),
+            MissionResult {
+                won: true,
+                rank: 'S',
+                turns: 3,
+                city_damage: 0.0,
+                evas_lost: 0,
+            }
+        ));
+        base.begin_mission();
+
+        let mut lost = Mission::new_skirmish();
+        for mech in &mut lost.mechs {
+            if mech.team == Team::Player {
+                mech.destroyed = true;
+            }
+        }
+        let result = MissionResult {
+            won: false,
+            rank: 'C',
+            turns: 4,
+            city_damage: 0.0,
+            evas_lost: 2,
+        };
+        assert!(base.record(&lost, result.clone()));
+        assert_eq!(base.last_result, Some(result));
+        assert_eq!(base.funds, 1000);
+        assert_eq!(base.missions_completed, 2);
     }
 }

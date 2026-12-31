@@ -182,11 +182,20 @@ fn paint(p: &Painter, outer: Rect, s: f32, view: ViewMode, base: &Base) {
     frame(
         p,
         octagon(result_rect, 5.0 * s),
-        Color32::from_rgb(32, 19, 6),
-        st(1.0, AMBER_DIM),
+        if last.won {
+            Color32::from_rgb(32, 19, 6)
+        } else {
+            Color32::from_rgb(48, 12, 8)
+        },
+        st(1.0, if last.won { AMBER_DIM } else { RED }),
     );
     let result = format!(
-        "LAST RESULT   RANK {}  ·  {} TURN{}  ·  CITY DAMAGE {:.0}%  ·  EVAS LOST {}",
+        "{}   RANK {}  ·  {} TURN{}  ·  CITY DAMAGE {:.0}%  ·  EVAS LOST {}",
+        if last.won {
+            "LAST RESULT"
+        } else {
+            "LAST RESULT · DEFEAT"
+        },
         last.rank,
         last.turns,
         if last.turns == 1 { "" } else { "S" },
@@ -199,7 +208,7 @@ fn paint(p: &Painter, outer: Rect, s: f32, view: ViewMode, base: &Base) {
         &result,
         11.0 * s,
         inner * s - 20.0 * s,
-        TEXT,
+        if last.won { TEXT } else { RED },
     );
 
     mono(

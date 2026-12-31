@@ -155,6 +155,7 @@ impl Phases {
         }
         let (won, _) = self.end?;
         Some(crate::base::MissionResult {
+            won,
             rank: self.rank(mission, won).0.chars().next().unwrap_or('C'),
             turns: mission.turn,
             city_damage: (100.0 - mission.city_hp).clamp(0.0, 100.0),
@@ -303,6 +304,7 @@ mod tests {
         assert_eq!(result.city_damage, 11.0);
         assert_eq!(result.evas_lost, 1);
         assert_eq!(result.rank, 'B');
+        assert!(result.won);
         assert!(base.record(&mission, result.clone()));
         assert!(!base.record(&mission, result));
     }
