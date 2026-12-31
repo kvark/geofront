@@ -16,6 +16,7 @@ use super::skyline::{geometry, ModelHandle};
 use super::units::limb_index;
 use super::MechVisual;
 use crate::combat::Mission;
+use crate::units::AlienKind;
 use crate::procgen::skyline::MatSpec;
 use crate::procgen::{Mesh, Rng, Surf};
 
@@ -96,9 +97,17 @@ enum Shape {
     /// Thin amber light column from a player Eva up past the rooftops, so it
     /// reads from a vantage that cannot see the street.
     EvaBeam,
+    /// Orange octagonal AT Field panel that flashes at an absorbed impact.
+    Panel,
+    /// One orange shard of a shattered AT Field panel.
+    Shard,
+    /// Ground warning chevron laid from an Angel toward its target.
+    Warn,
+    /// Large facade rubble chunk.
+    Rubble,
 }
 
-const POOLS: usize = 35;
+const POOLS: usize = 39;
 
 fn pool_of(s: Shape) -> usize {
     match s {
@@ -118,6 +127,10 @@ fn pool_of(s: Shape) -> usize {
         Shape::CrossShaft => 32,
         Shape::CrossEdge => 33,
         Shape::EvaBeam => 34,
+        Shape::Panel => 35,
+        Shape::Shard => 36,
+        Shape::Warn => 37,
+        Shape::Rubble => 38,
     }
 }
 
@@ -209,7 +222,7 @@ fn build_models(engine: &mut blade_engine::Engine) -> Vec<ModelHandle> {
             // Honeycomb heart: six small cells around the first ring.
             for k in 0..6 {
                 let a = k as f32 / 6.0 * std::f32::consts::TAU;
-                let c = Vec3::new(a.cos(), a.sin(), 0.0) * (*r * 0.55);
+                let c = Vec3::new(a.cos(), a.sin(), 0.0) * (*r * 0.48);
                 let mut cell = Mesh::default();
                 ring(&mut cell, 6, *r * 0.3, 0.05, Vec3::X, Vec3::Y, std::f32::consts::FRAC_PI_6);
                 cell.translate(c);
@@ -279,6 +292,45 @@ fn build_models(engine: &mut blade_engine::Engine) -> Vec<ModelHandle> {
     m.cuboid(Vec3::new(-0.02, 0.0, -EVA_BEAM_HALF), Vec3::new(0.02, EVA_BEAM_H, EVA_BEAM_HALF), Surf::Lamp, 0.5);
     m.cuboid(Vec3::new(-EVA_BEAM_HALF, 0.0, -0.02), Vec3::new(EVA_BEAM_HALF, EVA_BEAM_H, 0.02), Surf::Lamp, 0.5);
     add(engine, "fx-eva-beam", glow([3.0, 1.45, 0.3]), m);
+    // AT Field panel: concentric octagon bands in the XY plane.
+    let mut m = Mesh::default();
+    for (r0, r1) in [(2.35f32, 1.95f32), (1.62, 1.28), (0.98, 0.22)] {
+        ring(&mut m, 8, r0, r0 - r1, Vec3::X, Vec3::Y, std::f32::consts::FRAC_PI_8);
+    }
+    add(engine, "fx-panel", glow([3.6, 1.45, 0.22]), m);
+    let mut m = Mesh::default();
+    let shard = [
+        Vec3::new(-0.28, -0.46, 0.0),
+        Vec3::new(0.32, -0.34, 0.0),
+        Vec3::new(0.20, 0.50, 0.0),
+        Vec3::new(-0.34, 0.30, 0.0),
+    ];
+    m.quad(shard, Vec3::Z, Surf::Lamp, 0.5);
+    m.quad(shard, -Vec3::Z, Surf::Lamp, 0.5);
+    add(engine, "fx-shard", glow([3.8, 1.6, 0.3]), m);
+    let mut m = Mesh::default();
+    let chev = [
+        Vec3::new(0.0, 0.0, 1.35),
+        Vec3::new(1.05, 0.0, 0.02),
+        Vec3::new(0.52, 0.0, 0.02),
+        Vec3::new(0.0, 0.0, 0.62),
+        Vec3::new(-0.52, 0.0, 0.02),
+        Vec3::new(-1.05, 0.0, 0.02),
+    ];
+    for n in [Vec3::Y, -Vec3::Y] {
+        m.tri([chev[0], chev[1], chev[2]], n, Surf::Lamp, 0.5);
+        m.tri([chev[0], chev[2], chev[3]], n, Surf::Lamp, 0.5);
+        m.tri([chev[0], chev[3], chev[4]], n, Surf::Lamp, 0.5);
+        m.tri([chev[0], chev[4], chev[5]], n, Surf::Lamp, 0.5);
+    }
+    add(engine, "fx-warn", glow([3.4, 0.75, 0.22]), m);
+    let mut m = Mesh::default();
+    let mut rng = Rng::new(0xb17);
+    let pts: Vec<Vec3> = (0..8)
+        .map(|_| Vec3::new(rng.range(-1.0, 1.0), rng.range(-0.8, 0.8), rng.range(-1.0, 1.0)) * 0.48)
+        .collect();
+    m.convex(&pts, Surf::Plain, 0.3);
+    add(engine, "fx-rubble", matte([0.78, 0.70, 0.60], 0.86), m);
     out
 }
 
@@ -321,6 +373,32 @@ struct Timed {
     age: f32,
 }
 
+/// Orange AT Field panel at an absorbed impact. A shatter breaks it into shards.
+struct FieldFlash {
+    pos: Vec3,
+    rot: Quat,
+    age: f32,
+    shattered: bool,
+}
+
+/// Angel wind-up cue. The life outlasts a short telegraph so the cue still reads.
+struct Windup {
+    id: u32,
+    from: Vec3,
+    to: Vec3,
+    kind: AlienKind,
+    age: f32,
+    life: f32,
+}
+
+const FIELD_ABSORB_SECS: f32 = 1.35;
+const FIELD_SHATTER_SECS: f32 = 1.45;
+const WINDUP_MIN_SECS: f32 = 1.35;
+
+fn field_life(shattered: bool) -> f32 {
+    if shattered { FIELD_SHATTER_SECS } else { FIELD_ABSORB_SECS }
+}
+
 struct UnitState {
     /// Limb HP as of the last landed strike (what the screen shows).
     hp: [f32; 5],
@@ -336,6 +414,8 @@ pub struct Fx {
     pools: Vec<Pool>,
     parts: Vec<Particle>,
     ripples: Vec<Timed>,
+    fields: Vec<FieldFlash>,
+    windups: Vec<Windup>,
     blasts: Vec<Timed>,
     flares: Vec<(u32, f32)>,
     units: HashMap<u32, UnitState>,
@@ -369,6 +449,8 @@ impl Fx {
             pools,
             parts: Vec::new(),
             ripples: Vec::new(),
+            fields: Vec::new(),
+            windups: Vec::new(),
             blasts: Vec::new(),
             flares: Vec::new(),
             units: HashMap::new(),
@@ -447,6 +529,35 @@ impl Fx {
         self.emit(p);
     }
 
+    /// Debris and a dust plume off a damaged facade, thrown into the street.
+    fn facade_burst(&mut self, at: Vec3) {
+        for _ in 0..8 {
+            let r = &mut self.rng;
+            let p = Particle {
+                kind: Kind::Chunk,
+                pos: at + Vec3::new(r.range(-1.6, 1.6), r.range(0.2, 1.8), r.range(-1.2, 1.2)),
+                vel: Vec3::Z * r.range(0.6, 1.8) + Vec3::new(r.range(-2.6, 2.6), r.range(3.2, 5.6), r.range(-2.2, 2.2)),
+                rot: Quat::from_rotation_y(r.range(0.0, 6.0)),
+                spin: Vec3::new(r.range(-8.0, 8.0), r.range(-8.0, 8.0), r.range(-8.0, 8.0)),
+                age: 0.0,
+                life: r.range(3.6, 4.8),
+                size: 2,
+                tint: [1.0; 3],
+            };
+            self.emit(p);
+        }
+        for lift_i in 0..10 {
+            let lift = lift_i as f32 * 0.38;
+            self.puff(at + Vec3::Y * (0.4 + lift) + Vec3::X * 0.4, 1.1, 1.0);
+            if let Some(p) = self.parts.last_mut() {
+                if p.kind == Kind::Puff {
+                    p.tint[1] = 2.0;
+                }
+            }
+        }
+        log::info!("FX: building debris at {:.1}s", self.t);
+    }
+
     fn flame(&mut self, at: Vec3) {
         let r = &mut self.rng;
         let p = Particle {
@@ -506,14 +617,30 @@ impl Fx {
         }
     }
 
-    /// AT Field block: an orange hexagonal ripple facing the attacker.
-    pub fn block(&mut self, id: u32, dir: Vec3, visuals: &HashMap<u32, MechVisual>) {
+    /// AT Field block: an orange hexagonal ripple facing the attacker, plus a
+    /// larger octagonal panel. A shattered field breaks the panel into shards.
+    pub fn block(&mut self, id: u32, dir: Vec3, shattered: bool, visuals: &HashMap<u32, MechVisual>) {
         let Some(vis) = visuals.get(&id) else { return };
         let face = (-dir).normalize_or_zero();
         let at = vis.pos + Vec3::Y * super::chest_height(vis.alien) + face * 1.25;
         let rot = Quat::from_rotation_arc(Vec3::Z, if face == Vec3::ZERO { Vec3::Z } else { face });
         self.ripples.push(Timed { pos: at, rot, age: 0.0 });
+        self.fields.push(FieldFlash { pos: at, rot, age: 0.0, shattered });
         self.burst(at, face, 8, 0, [0.9, 0.7, 0.3]);
+        log::info!(
+            "FX: AT Field {} on unit {id} at {:.1}s",
+            if shattered { "shatter" } else { "absorb" },
+            self.t
+        );
+    }
+
+    /// Angel wind-up: core pulse, a ground warning toward the target, and the
+    /// attacker's weapon glow (Sachiel lance, Shamshel whips).
+    pub fn windup(&mut self, id: u32, from: Vec3, to: Vec3, kind: AlienKind, telegraph: f32) {
+        let life = telegraph.max(WINDUP_MIN_SECS) + 0.28;
+        self.windups.retain(|w| w.id != id);
+        self.windups.push(Windup { id, from, to, kind, age: 0.0, life });
+        log::info!("FX: Angel wind-up on unit {id} at {:.1}s", self.t);
     }
 
     /// Turn standing crosses so the crossbar (local Z) is parallel to the
@@ -620,7 +747,8 @@ impl Fx {
                     p.vel.y -= 14.0 * dt;
                     p.pos += p.vel * dt;
                     p.rot = (Quat::from_scaled_axis(p.spin * dt) * p.rot).normalize();
-                    let floor = CHUNK_R[p.size] * 0.6 - if k > 0.8 { (k - 0.8) * 2.0 } else { 0.0 };
+                    let radius = if p.size >= 2 { 0.72 } else { CHUNK_R[p.size] };
+                    let floor = radius * 0.6 - if k > 0.8 { (k - 0.8) * 2.0 } else { 0.0 };
                     if p.pos.y < floor {
                         p.pos.y = floor;
                         if p.vel.y < 0.0 {
@@ -652,12 +780,18 @@ impl Fx {
                     let c = [p.tint[0] * f, p.tint[1] * f * (1.0 - 0.5 * k), p.tint[2] * f * (1.0 - k), FX_TAG];
                     self.place(engine, Shape::Spark, p.pos, rot, c);
                 }
+                Kind::Chunk if p.size >= 2 => self.place(engine, Shape::Rubble, p.pos, p.rot, [1.0, 1.0, 1.0, 1.0]),
                 Kind::Chunk => self.place(engine, Shape::Chunk(p.size), p.pos, p.rot, [1.0, 1.0, 1.0, 1.0]),
                 Kind::Puff => {
                     // Wisps: soft in, long fade out, darker near the fire.
                     let g = 0.55 + 0.5 * p.tint[0] + 0.5 * k;
                     let opacity = 0.62 * (1.0 - k).powf(1.4) * (k * 9.0).min(1.0);
-                    self.place(engine, Shape::Puff(p.size), p.pos, p.rot, [g * 1.04, g, g * 0.98, 2.0 + opacity]);
+                    if p.tint[1] > 1.5 {
+                        // Building dust: pale and dense enough to read as a plume.
+                        self.place(engine, Shape::Puff(p.size), p.pos, p.rot, [2.4 * (1.0 - 0.25 * k), 2.2 * (1.0 - 0.25 * k), 1.9 * (1.0 - 0.25 * k), FX_SAT_TAG]);
+                    } else {
+                        self.place(engine, Shape::Puff(p.size), p.pos, p.rot, [g * 1.04, g, g * 0.98, 2.0 + opacity]);
+                    }
                 }
                 Kind::Flame => {
                     let f = 1.0 - k;
@@ -687,6 +821,109 @@ impl Fx {
             }
         }
         self.ripples = ripples;
+
+        // AT Field panel: an orange octagon facing the attacker, fading out.
+        // Absorb holds the plate and lets the hex ripples chase across it.
+        // Shatter flashes the plate, then throws its shards outward.
+        let mut fields = std::mem::take(&mut self.fields);
+        fields.retain_mut(|f| {
+            f.age += dt;
+            f.age < field_life(f.shattered)
+        });
+        for f in &fields {
+            let life = field_life(f.shattered);
+            let k = (f.age / life).clamp(0.0, 1.0);
+            if f.shattered {
+                if f.age < 0.55 {
+                    let fade = 1.0 - f.age / 0.55;
+                    let g = 1.6 + 1.8 * fade;
+                    self.place(engine, Shape::Panel, f.pos, f.rot, [g, g * 0.78, g * 0.42, FX_SAT_TAG]);
+                    self.place(engine, Shape::Panel, f.pos, f.rot * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2), [g, g * 0.78, g * 0.42, FX_SAT_TAG]);
+                }
+                let fly = ((f.age - 0.12) / (life - 0.12)).clamp(0.0, 1.0);
+                if f.age >= 0.12 {
+                    let fade = (1.0 - fly).powf(0.8);
+                    for i in 0..8 {
+                        let a = i as f32 / 8.0 * std::f32::consts::TAU + std::f32::consts::FRAC_PI_8;
+                        let local = Vec3::new(a.cos(), a.sin(), 0.15) * (1.35 + fly * 1.3);
+                        let pos = f.pos + f.rot * local;
+                        let spin = f.rot * Quat::from_rotation_z(a + fly * 2.2) * Quat::from_rotation_x(fly * 1.4);
+                        let g = 0.35 + 1.8 * fade;
+                        self.place(engine, Shape::Shard, pos, spin, [g, g * 0.55, g * 0.28, FX_SAT_TAG]);
+                    }
+                }
+            } else {
+                let fade = (1.0 - k).powf(0.7);
+                let pulse = 0.85 + 0.25 * (f.age * 28.0).sin().abs();
+                let g = (1.15 + 1.3 * fade) * pulse;
+                let tint = [g, g * 0.68, g * 0.22, FX_SAT_TAG];
+                self.place(engine, Shape::Panel, f.pos, f.rot, tint);
+                self.place(engine, Shape::Panel, f.pos, f.rot * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2), tint);
+            }
+        }
+
+        self.fields = fields;
+
+        // Angel wind-up cues.
+        let mut windups = std::mem::take(&mut self.windups);
+        windups.retain_mut(|w| {
+            w.age += dt;
+            w.age < w.life
+        });
+        for w in &windups {
+            let k = (w.age / w.life).clamp(0.0, 1.0);
+            let build = (w.age / 0.18).min(1.0);
+            let fade = if k < 0.72 { 1.0 } else { (1.0 - k) / 0.28 };
+            let pulse = 0.7 + 0.3 * (w.age * 16.0).sin().abs();
+            let g = build * fade * pulse;
+            if let Some(vis) = visuals.get(&w.id) {
+                if let Some((c, _)) = vis.rig.core() {
+                    let s = if g > 0.75 { 2 } else if g > 0.4 { 1 } else { 0 };
+                    let hot = 0.6 + 2.4 * g;
+                    self.place(engine, Shape::Flare(s), c, Quat::IDENTITY, [hot, hot * 0.45, hot * 0.35, FX_TAG]);
+                }
+                let side = Vec3::new(-vis.yaw.cos(), 0.0, vis.yaw.sin());
+                let fwd = (w.to - vis.pos).with_y(0.0).normalize_or_zero();
+                match w.kind {
+                    AlienKind::Mass => {
+                        // Sachiel: both hand-lances glow as the arms coil back.
+                        for sign in [-1.0f32, 1.0] {
+                            let at = vis.pos + Vec3::Y * 2.15 + fwd * 0.55 + side * (0.85 * sign);
+                            let hot = 0.5 + 2.2 * g;
+                            self.place(engine, Shape::Flare(1), at, Quat::IDENTITY, [hot, hot * 0.35, hot * 0.22, FX_TAG]);
+                        }
+                    }
+                    AlienKind::Splinter => {
+                        // Shamshel: whip tips crackle beside the body.
+                        for sign in [-1.0f32, 1.0] {
+                            let flick = (w.age * 22.0 + sign).sin();
+                            let at = vis.pos + Vec3::Y * (1.7 + 0.25 * flick) + fwd * (1.3 + 0.3 * flick) + side * (1.15 * sign);
+                            let hot = 0.4 + 2.0 * g;
+                            self.place(engine, Shape::Spark, at, Quat::from_rotation_z(flick), [hot, hot * 0.35, hot * 0.85, FX_TAG]);
+                            self.place(engine, Shape::Flare(0), at, Quat::IDENTITY, [hot * 0.8, hot * 0.25, hot * 0.7, FX_TAG]);
+                        }
+                    }
+                }
+            }
+            let delta = (w.to - w.from).with_y(0.0);
+            let dist = delta.length();
+            if dist > 0.4 {
+                let dir = delta / dist;
+                let rot = Quat::from_rotation_arc(Vec3::Z, dir);
+                let n = ((dist / 1.15).floor() as usize).clamp(2, 7);
+                for i in 0..n {
+                    let u = (i as f32 + 0.65) / (n as f32 + 0.3);
+                    let at = w.from + dir * (dist * u) + Vec3::Y * 0.06;
+                    let wave = 0.55 + 0.45 * (w.age * 9.0 - i as f32 * 0.7).sin().abs();
+                    let hot = g * wave;
+                    let tint = match w.kind {
+                        AlienKind::Splinter => [hot * 1.1, hot * 0.35, hot * 0.9, FX_SAT_TAG],
+                        AlienKind::Mass => [hot * 1.2, hot * 0.32, hot * 0.18, FX_SAT_TAG],
+                    };
+                    self.place(engine, Shape::Warn, at, rot, tint);
+                }
+            }
+        }
 
         // Cross blast: a bright base flash, then the thin cross climbs out of
         // the street, holds, and launches skyward.
@@ -738,6 +975,8 @@ impl Fx {
         }
         self.blasts = blasts;
 
+        self.windups = windups;
+
         // Hide what is left over; trim pools that stayed oversized.
         for p in &mut self.pools {
             for j in p.used..p.shown.min(p.handles.len()) {
@@ -773,7 +1012,22 @@ impl Fx {
             let x = lo.x + 4.0 + (n as f32 * 0.37 + 0.2).fract() * (hi.x - lo.x - 3.0);
             let z = if n % 2 == 0 { lo.y - 1.6 } else { hi.y + 1.6 };
             let y = 3.0 + (n as f32 * 0.53).fract() * 5.0;
-            self.burn_sites.push((Vec3::new(x, y, z), 0.0));
+            let pos = Vec3::new(x, y, z);
+            self.burn_sites.push((pos, 0.0));
+            // The canyon facades sit at the edge of the battle camera, so the
+            // burst is staged on the street beside the fight, where it reads.
+            let mut c = Vec3::ZERO;
+            let mut nvis = 0.0;
+            for v in visuals.values() {
+                c += v.pos;
+                nvis += 1.0;
+            }
+            let face = if nvis > 0.0 {
+                c / nvis + Vec3::new(2.4, 0.6, 1.6)
+            } else {
+                Vec3::new(x, y.max(2.2), lo.y - 1.6)
+            };
+            self.facade_burst(face);
         }
 
         for i in 0..self.burn_sites.len() {
@@ -910,9 +1164,24 @@ mod tests {
             .chain([Shape::CrossCore, Shape::Flash])
             .chain((0..2).map(Shape::CrossHalo))
             .chain([Shape::CrossShaft, Shape::CrossEdge])
-            .chain([Shape::EvaBeam])
+            .chain([Shape::EvaBeam, Shape::Panel, Shape::Shard, Shape::Warn, Shape::Rubble])
             .collect();
         let idx: Vec<usize> = shapes.iter().map(|&s| pool_of(s)).collect();
         assert_eq!(idx, (0..POOLS).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn shatter_outlives_an_absorbed_field() {
+        assert!(field_life(true) > field_life(false));
+        assert!(field_life(false) > 0.5);
+    }
+
+    #[test]
+    fn windup_cue_outlasts_a_short_telegraph() {
+        let splinter = 0.12f32;
+        let life = splinter.max(WINDUP_MIN_SECS) + 0.28;
+        assert!(life > splinter + 0.4);
+        let mass = 0.45f32;
+        assert!(mass.max(WINDUP_MIN_SECS) + 0.28 >= WINDUP_MIN_SECS);
     }
 }
