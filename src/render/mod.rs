@@ -1608,7 +1608,9 @@ fn mech_tint(mech: &Mech, pulse: f32) -> [f32; 4] {
         Some(AlienKind::Mass) => [pulse, pulse, pulse, ANGEL_TAG],
         Some(AlienKind::Splinter) => [pulse, pulse, pulse, ANGEL_TAG],
         None => match mech.team {
-            Team::Player => [0.20 * pulse, 0.48 * pulse, 1.15 * pulse, 1.0],
+            // Player Evas carry distinct per-unit Evangelion palettes in their
+            // part materials (Coil: purple/lime, Bastion: white/cobalt/orange).
+            Team::Player => [pulse, pulse, pulse, 1.0],
             Team::Enemy => [1.42 * pulse, 0.28, 0.16, 1.0],
         },
     }
@@ -2401,9 +2403,10 @@ mod tests {
         let player = mech_tint(&Mech::new_player(3, "Coil", IVec2::ZERO), 1.0);
         let splinter = mech_tint(&Mech::new_alien(1, AlienKind::Splinter, IVec2::ZERO), 1.0);
         let mass = mech_tint(&Mech::new_alien(2, AlienKind::Mass, IVec2::ZERO), 1.0);
-        // Player is cool steel-blue; Angels carry their colour in the part
-        // materials (hide / bone / core) and are only tagged for the outline.
-        assert!(player[2] > player[0] + 0.4);
+        // Player Evas carry per-unit colour schemes in their part materials
+        // (neutral tint = 1.0); Angels also carry their colour in materials
+        // and use ANGEL_TAG in alpha for the light outline.
+        assert!((player[0] - 1.0).abs() < 1e-6 && (player[2] - 1.0).abs() < 1e-6);
         assert!((splinter[3] - ANGEL_TAG).abs() < 1e-6 && (mass[3] - ANGEL_TAG).abs() < 1e-6);
         assert!(splinter[0] >= 0.99 && mass[0] >= 0.99);
     }

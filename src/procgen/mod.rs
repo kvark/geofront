@@ -420,6 +420,107 @@ impl Mesh {
         }
     }
 
+    /// Connect a sequence of closed cross-section rings (same vertex count >= 3)
+    /// into a sculpted 3D loft with guaranteed outward winding.
+    pub fn loft(&mut self, rings: &[Vec<Vec3>], cap_start: bool, cap_end: bool, surf: Surf, seed: f32) {
+        if rings.len() < 2 {
+            return;
+        }
+        let k = rings[0].len();
+        if k < 3 || rings.iter().any(|r| r.len() != k) {
+            return;
+        }
+        let centroids: Vec<Vec3> = rings
+            .iter()
+            .map(|r| r.iter().copied().sum::<Vec3>() / k as f32)
+            .collect();
+        for w in 0..rings.len() - 1 {
+            let r0 = &rings[w];
+            let r1 = &rings[w + 1];
+            let inside = (centroids[w] + centroids[w + 1]) * 0.5;
+            for i in 0..k {
+                let j = (i + 1) % k;
+                self.quad([r0[i], r0[j], r1[j], r1[i]], inside, surf, seed);
+            }
+        }
+        if cap_start {
+            let r = &rings[0];
+            let c = centroids[0];
+            let inside = centroids[1];
+            for i in 0..k {
+                let j = (i + 1) % k;
+                if (r[i] - c).cross(r[j] - c).length_squared() > 1e-10 {
+                    self.tri([c, r[i], r[j]], inside, surf, seed);
+                }
+            }
+        }
+        if cap_end {
+            let n = rings.len() - 1;
+            let r = &rings[n];
+            let c = centroids[n];
+            let inside = centroids[n - 1];
+            for i in 0..k {
+                let j = (i + 1) % k;
+                if (r[i] - c).cross(r[j] - c).length_squared() > 1e-10 {
+                    self.tri([c, r[i], r[j]], inside, surf, seed);
+                }
+            }
+        }
+    }
+
+    /// Curved tapered tube along a 3D polyline of (point, radius) using
+    /// parallel-transport frames so there is no twist pinch.
+    pub fn tube_curve(
+        &mut self,
+        pts: &[(Vec3, f32)],
+        sides: usize,
+        cap_start: bool,
+        cap_end: bool,
+        surf: Surf,
+        seed: f32,
+    ) {
+        if pts.len() < 2 || sides < 3 {
+            return;
+        }
+        let n = pts.len();
+        let mut tangents = Vec::with_capacity(n);
+        for i in 0..n {
+            let d = if i == 0 {
+                pts[1].0 - pts[0].0
+            } else if i == n - 1 {
+                pts[n - 1].0 - pts[n - 2].0
+            } else {
+                pts[i + 1].0 - pts[i - 1].0
+            };
+            tangents.push(d.normalize_or_zero());
+        }
+        let mut t0 = tangents[0];
+        if t0.length_squared() < 1e-6 {
+            t0 = Vec3::Y;
+        }
+        let helper = if t0.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+        let mut u = t0.cross(helper).normalize();
+        let mut v = t0.cross(u).normalize();
+        let mut rings = Vec::with_capacity(n);
+        for i in 0..n {
+            let t = if tangents[i].length_squared() > 1e-6 { tangents[i] } else { t0 };
+            if i > 0 {
+                let rot = glam::Quat::from_rotation_arc(t0, t);
+                u = (rot * u).normalize();
+                v = t.cross(u).normalize();
+            }
+            t0 = t;
+            let (center, r) = pts[i];
+            let mut ring = Vec::with_capacity(sides);
+            for s in 0..sides {
+                let a = std::f32::consts::TAU * s as f32 / sides as f32;
+                ring.push(center + (u * a.cos() + v * a.sin()) * r);
+            }
+            rings.push(ring);
+        }
+        self.loft(&rings, cap_start, cap_end, surf, seed);
+    }
+
     /// Uniform scale about the origin (normals are unchanged).
     pub fn scale(&mut self, k: f32) {
         for v in &mut self.verts {
