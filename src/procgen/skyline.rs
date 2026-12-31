@@ -250,24 +250,71 @@ impl Lot {
 fn crown(set: &mut LayerSet, rng: &mut Rng, lot: Lot, y: f32, beacon_chance: f32) {
     let (cx, cz) = (lot.cx(), lot.cz());
     let (w, d) = (lot.w(), lot.d());
-    let box_w = w * rng.range(0.22, 0.4);
-    let box_d = d * rng.range(0.22, 0.4);
-    let ox = rng.range(-0.25, 0.25) * w;
-    let oz = rng.range(-0.25, 0.25) * d;
-    let bh = rng.range(0.5, 1.3);
+    // Perimeter parapet cornice so rooftops read crisply in the overview.
+    let pt = 0.08;
+    let ph = 0.26;
+    if w > 0.6 && d > 0.6 {
+        let m = set.m(Layer::ConcreteDark);
+        m.cuboid_faces(Vec3::new(lot.x0, y, lot.z0), Vec3::new(lot.x1, y + ph, lot.z0 + pt), Surf::Plain, 0.5, true, false);
+        m.cuboid_faces(Vec3::new(lot.x0, y, lot.z1 - pt), Vec3::new(lot.x1, y + ph, lot.z1), Surf::Plain, 0.5, true, false);
+        m.cuboid_faces(Vec3::new(lot.x0, y, lot.z0 + pt), Vec3::new(lot.x0 + pt, y + ph, lot.z1 - pt), Surf::Plain, 0.5, true, false);
+        m.cuboid_faces(Vec3::new(lot.x1 - pt, y, lot.z0 + pt), Vec3::new(lot.x1, y + ph, lot.z1 - pt), Surf::Plain, 0.5, true, false);
+    }
+    // Mechanical penthouse & upper service cap.
+    let box_w = w * rng.range(0.24, 0.42);
+    let box_d = d * rng.range(0.24, 0.42);
+    let ox = rng.range(-0.22, 0.22) * w;
+    let oz = rng.range(-0.22, 0.22) * d;
+    let bh = rng.range(0.6, 1.5);
     let min = Vec3::new(cx + ox - box_w * 0.5, y, cz + oz - box_d * 0.5);
     set.m(Layer::ConcreteDark).cuboid(min, min + Vec3::new(box_w, bh, box_d), Surf::Plain, 0.5);
-    if rng.chance(0.4) {
-        let p = Vec3::new(cx - ox * 1.2, y, cz - oz * 1.2);
-        set.m(Layer::Steel).cylinder(p, w.min(d) * 0.12, rng.range(0.5, 0.9), 8, Surf::Plain, 0.5);
+    set.m(Layer::Steel).cuboid(
+        min + Vec3::new(0.04, bh, 0.04),
+        min + Vec3::new(box_w - 0.04, bh + 0.14, box_d - 0.04),
+        Surf::Plain,
+        0.5,
+    );
+    // HVAC chiller pair or water tank on the opposite side of the roof.
+    if rng.chance(0.55) {
+        let p = Vec3::new(cx - ox * 1.15, y, cz - oz * 1.15);
+        set.m(Layer::Steel).cylinder(p, w.min(d) * 0.11, rng.range(0.55, 0.95), 8, Surf::Plain, 0.5);
+    } else if w > 1.0 && d > 1.0 {
+        let hx = cx - ox * 0.9;
+        let hz = cz - oz * 0.9;
+        for dx in [-0.14f32, 0.14] {
+            set.m(Layer::Steel).cuboid(
+                Vec3::new(hx + dx - 0.10, y, hz - 0.18),
+                Vec3::new(hx + dx + 0.10, y + 0.42, hz + 0.18),
+                Surf::Plain,
+                0.5,
+            );
+        }
     }
-    if rng.chance(0.7) {
-        let base = Vec3::new(cx + ox * 0.5, y + bh, cz + oz * 0.5);
-        let mast = rng.range(1.5, 4.5);
-        set.m(Layer::Steel).beam(base, base + Vec3::Y * mast, 0.035, Surf::Plain);
+    // Wide flat roofs get a fortified NERV helipad / rooftop hatch frame.
+    if w >= 1.55 && d >= 1.55 && rng.chance(0.45) {
+        let pad = w.min(d) * 0.28;
+        let pcx = cx - ox * 0.35;
+        let pcz = cz - oz * 0.35;
+        set.m(Layer::Steel).cuboid_faces(
+            Vec3::new(pcx - pad, y, pcz - pad),
+            Vec3::new(pcx + pad, y + 0.10, pcz + pad),
+            Surf::Plain,
+            0.5,
+            true,
+            false,
+        );
+        for &(sx, sz) in &[(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            let corner = Vec3::new(pcx + sx * (pad - 0.06), y + 0.10, pcz + sz * (pad - 0.06));
+            set.m(Layer::Amber).cuboid(corner - Vec3::splat(0.05), corner + Vec3::splat(0.05), Surf::Lamp, 0.5);
+        }
+    }
+    if rng.chance(0.75) {
+        let base = Vec3::new(cx + ox * 0.5, y + bh + 0.14, cz + oz * 0.5);
+        let mast = rng.range(1.8, 5.2);
+        set.m(Layer::Steel).beam(base, base + Vec3::Y * mast, 0.036, Surf::Plain);
         if rng.chance(beacon_chance) {
             let tip = base + Vec3::Y * mast;
-            set.m(Layer::Beacon).cuboid(tip - Vec3::splat(0.07), tip + Vec3::splat(0.07), Surf::Lamp, 0.5);
+            set.m(Layer::Beacon).cuboid(tip - Vec3::splat(0.075), tip + Vec3::splat(0.075), Surf::Lamp, 0.5);
         }
     }
 }
@@ -320,10 +367,37 @@ fn tower(set: &mut LayerSet, rng: &mut Rng, lot: Lot, h: f32, style: Style) {
     let pal = pick_palette(rng);
     let seed = rng.f();
     let plinth = (h * 0.12).clamp(0.9, 2.2);
-    // Armoured plinth: dark, slightly wider than the shaft.
+    // Armoured plinth: dark, slightly wider than the shaft, with steel corner buttresses.
     let pl = Lot { x0: lot.x0 - 0.04, z0: lot.z0 - 0.04, x1: lot.x1 + 0.04, z1: lot.z1 + 0.04 };
     shaft(set, Layer::ConcreteDark, pl, 0.0, plinth, 0.08, seed);
+    set.m(Layer::Steel).cuboid_faces(
+        Vec3::new(pl.x0 - 0.02, plinth - 0.14, pl.z0 - 0.02),
+        Vec3::new(pl.x1 + 0.02, plinth + 0.04, pl.z1 + 0.02),
+        Surf::Plain,
+        0.5,
+        true,
+        false,
+    );
     let body = Lot { x0: lot.x0 + 0.02, z0: lot.z0 + 0.02, x1: lot.x1 - 0.02, z1: lot.z1 - 0.02 };
+    // Mid-tower armoured mechanical setback collar on tall Tokyo-3 skyscrapers.
+    if h > 13.5 && !matches!(style, Style::Twin) {
+        let my = plinth + (h - plinth) * 0.56;
+        set.m(Layer::Steel).cuboid(
+            Vec3::new(body.x0 - 0.04, my, body.z0 - 0.04),
+            Vec3::new(body.x1 + 0.04, my + 0.55, body.z1 + 0.04),
+            Surf::Plain,
+            0.5,
+        );
+        if rng.chance(0.55) {
+            let lamp = if rng.chance(0.6) { Layer::Amber } else { Layer::Beacon };
+            set.m(lamp).cuboid(
+                Vec3::new(body.x0 - 0.05, my + 0.22, body.z0 - 0.05),
+                Vec3::new(body.x1 + 0.05, my + 0.30, body.z1 + 0.05),
+                Surf::Lamp,
+                0.5,
+            );
+        }
+    }
     let (min, max) = (Vec3::new(body.x0, plinth, body.z0), Vec3::new(body.x1, h, body.z1));
     match style {
         Style::Block => {
@@ -484,10 +558,10 @@ fn hero_ring(set: &mut LayerSet, rng: &mut Rng, reserved: &[(i32, i32)]) {
                 }
             } else {
                 match ring {
-                    1 => rng.range(8.0, 14.0),
-                    2 => rng.range(11.0, 19.0),
-                    3 => rng.range(14.0, 25.0),
-                    _ => rng.range(19.0, 32.0),
+                    1 => rng.range(8.5, 15.0),
+                    2 => rng.range(13.0, 22.0),
+                    3 => rng.range(17.5, 30.0),
+                    _ => rng.range(23.0, 39.0),
                 }
             };
             let style = pick_style(rng, h);
@@ -557,8 +631,91 @@ fn sleeve(set: &mut LayerSet, c: Vec3, w: f32, d: f32) {
     }
     // Hydraulic rams on the long sides: fat cylinder with a bright rod.
     for &(rx, rz) in &[(c.x, z0 - 0.12), (c.x, z1 + 0.12)] {
-        set.m(Layer::Steel).cylinder(Vec3::new(rx, yb, rz), 0.11, 1.5, 10, Surf::Plain, 0.5);
-        set.m(Layer::ConcreteCool).cylinder(Vec3::new(rx, yb + 1.5, rz), 0.055, 2.4, 8, Surf::Plain, 0.5);
+        set.m(Layer::Steel).cylinder(Vec3::new(rx, yb, rz), 0.13, 1.65, 10, Surf::Plain, 0.5);
+        set.m(Layer::ConcreteCool).cylinder(Vec3::new(rx, yb + 1.65, rz), 0.06, 2.6, 8, Surf::Plain, 0.5);
+    }
+    // Armoured steel blast-collar apron flaring around the retractable shaft mouth.
+    let ap = 0.20;
+    set.m(Layer::Steel).cuboid_faces(
+        Vec3::new(x0 - ap, 0.0, z0 - ap),
+        Vec3::new(x1 + ap, 0.14, z1 + ap),
+        Surf::Plain,
+        0.5,
+        true,
+        false,
+    );
+    // Steel bumper ribs locking the shaft collar to the street deck.
+    for &(bx, bz) in &[(x0 - ap, c.z), (x1 + ap - 0.18, c.z)] {
+        set.m(Layer::ConcreteDark).cuboid_faces(
+            Vec3::new(bx, 0.14, bz - 0.35),
+            Vec3::new(bx + 0.16, 0.26, bz + 0.35),
+            Surf::Plain,
+            0.5,
+            true,
+            false,
+        );
+    }
+}
+
+/// Flush armoured street-level blast plates and recessed retraction-shaft
+/// hatch seams bordering the Tokyo-3 battle block (kept low, y <= 0.07, so
+/// street traffic, combat grid and sight lines stay completely clear).
+fn street_blast_plates(set: &mut LayerSet) {
+    // North & south perimeter sidewalk blast-hatch strips bordering the fight grid.
+    for gz in [-1i32, GRID] {
+        let zc = gz as f32 * CELL;
+        for gx in 0..GRID {
+            if (gx + gz) % 2 != 0 {
+                continue;
+            }
+            let xc = gx as f32 * CELL;
+            // Heavy bolted steel retraction hatch plate flush with the street edge.
+            set.m(Layer::Steel).cuboid_faces(
+                Vec3::new(xc - 0.78, 0.0, zc - 0.62),
+                Vec3::new(xc + 0.78, 0.055, zc + 0.62),
+                Surf::Plain,
+                0.5,
+                true,
+                false,
+            );
+            // Recessed dark seam & corner amber warning markers.
+            set.m(Layer::ConcreteDark).cuboid_faces(
+                Vec3::new(xc - 0.56, 0.055, zc - 0.42),
+                Vec3::new(xc + 0.56, 0.07, zc + 0.42),
+                Surf::Plain,
+                0.5,
+                true,
+                false,
+            );
+            let edge_z = if gz < 0 { zc + 0.58 } else { zc - 0.58 };
+            set.m(Layer::Amber).cuboid(
+                Vec3::new(xc - 0.36, 0.04, edge_z - 0.04),
+                Vec3::new(xc + 0.36, 0.075, edge_z + 0.04),
+                Surf::Lamp,
+                0.5,
+            );
+        }
+    }
+    // East boulevard armoured deck plates (visible down-street in the battle camera).
+    for gx in [GRID, GRID + 1, GRID + 2] {
+        let xc = gx as f32 * CELL;
+        for gz in [2i32, 4, 6] {
+            let zc = gz as f32 * CELL;
+            set.m(Layer::Steel).cuboid_faces(
+                Vec3::new(xc - 0.72, 0.0, zc - 0.72),
+                Vec3::new(xc + 0.72, 0.045, zc + 0.72),
+                Surf::Plain,
+                0.5,
+                true,
+                false,
+            );
+            set.m(Layer::Amber).cuboid(
+                Vec3::new(xc - 0.68, 0.045, zc - 0.06),
+                Vec3::new(xc - 0.56, 0.065, zc + 0.06),
+                Surf::Lamp,
+                0.5,
+            );
+        }
     }
 }
 
@@ -960,6 +1117,7 @@ pub fn build() -> Skyline {
     let mut city = LayerSet::new();
     let reserved: Vec<(i32, i32)> = POPUP_SITES.iter().map(|&(x, z, _, _)| (x, z)).collect();
     hero_ring(&mut city, &mut rng, &reserved);
+    street_blast_plates(&mut city);
     far_field(&mut city, &mut rng);
     pylons(&mut city);
     basin(&mut city, &mut rng);
