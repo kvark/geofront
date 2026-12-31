@@ -19,6 +19,9 @@ const ANGEL_SECS: f32 = 0.8;
 const LETHAL_SECS: f32 = 0.5;
 /// Slide in / out time.
 const SLIDE: f32 = 0.1;
+/// Pilot banner slide, long enough to read the motion.
+const BANNER_SLIDE: f32 = 0.62;
+const BANNER_SLIDE_OUT: f32 = 0.24;
 
 struct Card {
     angel: Option<AlienKind>,
@@ -30,6 +33,8 @@ struct Card {
     mech_id: u32,
     attacker: u32,
     target: u32,
+    /// Pilot stress when the strike landed, 0..1.
+    stress: f32,
 }
 
 pub struct CutIn {
@@ -66,6 +71,7 @@ impl CutIn {
                 mech_id: a.id,
                 attacker: a.id,
                 target: t.id,
+                stress: 0.0,
             },
             None => {
                 let dist = Grid::manhattan(a.position, t.position);
@@ -97,6 +103,7 @@ impl CutIn {
                     mech_id: a.id,
                     attacker: a.id,
                     target: t.id,
+                    stress: pilot.map_or(0.0, |p| p.stress),
                 }
             }
         };
@@ -311,7 +318,12 @@ impl CutIn {
         if let Some(t) = bust {
             p.image(t.id(), br, uv, Color32::from_white_alpha((255.0 * vis) as u8));
         }
-        let tx = br.max.x + 14.0 * s;
+        let mut tx = br.max.x + 14.0 * s;
+        if !angel {
+            // The pilot banner covers the left of this strip; start the name
+            // past its settled diagonal so the whole attack name stays visible.
+            tx = tx.max(banner_right(full, strip.min.y) + 18.0 * s);
+        }
         let avail = (view.max.x - 16.0 * s - tx).max(40.0);
         let mut size = sh * 0.62;
         let gw = p.layout_no_wrap(card.title.clone(), FontId::proportional(size), Color32::WHITE).size().x * 0.9;
@@ -332,6 +344,7 @@ impl CutIn {
         let angel = card.angel.is_some();
         if let (Some(art), false) = (art, self.lethal) {
             if self.full_frame(p, view, s, art, card) {
+                self.pilot_banner(p, view, s, card);
                 return;
             }
         }
@@ -374,22 +387,7 @@ impl CutIn {
         let bb = Rect::from_min_max(Pos2::new(view.min.x, cy - h * 0.5 - slope), Pos2::new(view.max.x, cy + h * 0.5 + slope));
         let lp = p.with_clip_rect(bb.intersect(p.clip_rect()));
         let tilt = -2.0 * slope / (x1 - x0);
-        for i in 0..42 {
-            let fi = i as f32;
-            let r1 = hash(fi * 1.7 + 0.3);
-            let r2 = hash(fi * 3.1 + 1.9);
-            let y = cy - h * 0.48 + r1 * h * 0.96;
-            let len = view.width() * (0.12 + 0.3 * r2);
-            let speed = view.width() * (2.2 + 2.0 * r2);
-            let x = view.min.x + ((r2 * 7.0 + self.clock * speed / view.width() * side * -1.0).rem_euclid(1.3) - 0.15) * view.width();
-            let xa = x + shift * 0.4;
-            let xb = xa + len;
-            let mid = (x0 + x1) * 0.5;
-            let ya = y + (xa - mid) * tilt;
-            let yb = y + (xb - mid) * tilt;
-            let col = if i % 3 == 0 { line_b } else { line_a };
-            lp.line_segment([Pos2::new(xa, ya), Pos2::new(xb, yb)], st(if i % 5 == 0 { 2.2 } else { 1.0 } * s, with_alpha(col, 0.35 + 0.45 * r1)));
-        }
+        speed_lines(&lp, view, s, self.clock, 42, cy - h * 0.48, h * 0.96, tilt, shift * 0.4, side, line_a, line_b, 0.12, 0.30);
         // Edge rules.
         p.line_segment([band[0], band[1]], st(3.0 * s, accent));
         p.line_segment([band[3], band[2]], st(3.0 * s, accent));
@@ -437,7 +435,10 @@ impl CutIn {
         }
 
         // Attack name: big, condensed, slanted, with a hard drop shadow.
-        let tx = if angel { view.min.x + 30.0 * s } else { pr.max.x + 18.0 * s } + shift * 0.85;
+        let mut tx = if angel { view.min.x + 30.0 * s } else { pr.max.x + 18.0 * s } + shift * 0.85;
+        if !angel {
+            tx = tx.max(banner_right(view, cy - h * 0.5) + 18.0 * s);
+        }
         let ty = cy - h * 0.4;
         let size = (h * 0.42).clamp(30.0, 64.0);
         slanted(p, Pos2::new(tx + 4.0 * s, ty + 4.0 * s), &card.title, size, Color32::from_rgb(0, 0, 0), Align2::LEFT_TOP);
@@ -455,6 +456,19 @@ impl CutIn {
         p.rect_filled(dl, 0.0, Color32::from_rgba_premultiplied(0, 0, 0, 170));
         p.rect_stroke(dl, 0.0, st(1.0, with_alpha(accent, 0.8)), egui::StrokeKind::Inside);
         p.text(dl.left_center() + Vec2::new(8.0 * s, 0.0), Align2::LEFT_CENTER, &card.line, FontId::proportional(13.0 * s), Color32::WHITE);
+        self.pilot_banner(p, view, s, card);
+    }
+
+    /// Large painted pilot banner during an Eva attack cut-in.
+    fn pilot_banner(&self, p: &Painter, view: Rect, s: f32, card: &Card) {
+        if card.angel.is_some() || self.t >= self.dur {
+            return;
+        }
+        let slide = banner_slide(self.t, self.dur);
+        if slide <= 0.0 {
+            return;
+        }
+        draw_pilot_banner(p, view, s, card, slide, self.clock);
     }
 }
 
@@ -466,6 +480,43 @@ fn title_case(t: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+
+/// Slanted speed lines shared by the attack band and the pilot banner.
+fn speed_lines(
+    p: &Painter,
+    view: Rect,
+    s: f32,
+    clock: f32,
+    count: usize,
+    y0: f32,
+    yspan: f32,
+    tilt: f32,
+    shift: f32,
+    side: f32,
+    col_a: Color32,
+    col_b: Color32,
+    len0: f32,
+    len1: f32,
+) {
+    for i in 0..count {
+        let fi = i as f32;
+        let r1 = hash(fi * 1.7 + 0.3);
+        let r2 = hash(fi * 3.1 + 1.9);
+        let y = y0 + r1 * yspan;
+        let len = view.width() * (len0 + len1 * r2);
+        let speed = view.width() * (2.2 + 2.0 * r2);
+        let x = view.min.x + ((r2 * 7.0 + clock * speed / view.width() * side * -1.0).rem_euclid(1.3) - 0.15) * view.width();
+        let xa = x + shift;
+        let xb = xa + len;
+        let mid = view.center().x;
+        let ya = y + (xa - mid) * tilt;
+        let yb = y + (xb - mid) * tilt;
+        let col = if i % 3 == 0 { col_b } else { col_a };
+        let thick = if i % 5 == 0 { 2.2 } else { 1.0 };
+        p.line_segment([Pos2::new(xa, ya), Pos2::new(xb, yb)], st(thick * s, with_alpha(col, 0.35 + 0.45 * r1)));
+    }
 }
 
 fn hash(x: f32) -> f32 {
@@ -625,4 +676,465 @@ fn angel_silhouette(p: &Painter, r: Rect, kind: AlienKind, clock: f32, s: f32) {
     let plate = Rect::from_min_size(Pos2::new(r.min.x + 6.0 * s, r.max.y - 22.0 * s), Vec2::new(r.width() * 0.7, 16.0 * s));
     pp.rect_filled(plate, 0.0, Color32::from_rgba_premultiplied(0, 0, 0, 190));
     pp.text(plate.left_center() + Vec2::new(5.0 * s, 0.0), Align2::LEFT_CENTER, format!("ANGEL  {}", kind.label().to_uppercase()), FontId::monospace(10.0 * s), RED);
+}
+
+
+/// Right edge of the settled pilot banner at screen y (its diagonal runs
+/// from 0.58 of the width at the top to 0.46 at the bottom).
+fn banner_right(view: Rect, y: f32) -> f32 {
+    let h = view.height().max(1.0);
+    let t = ((y - (view.min.y - h * 0.02)) / (h + 20.0 + h * 0.02)).clamp(0.0, 1.0);
+    view.min.x + view.width() * (0.58 - 0.12 * t)
+}
+
+/// Stress at or above this shows the strained portrait.
+const STRESS_TINT: f32 = 0.70;
+
+fn high_stress(stress: f32) -> bool {
+    stress >= STRESS_TINT
+}
+
+/// 0 off-screen, 1 fully in. Slides in, holds, then slides out.
+fn banner_slide(t: f32, dur: f32) -> f32 {
+    let ease = |x: f32| {
+        let x = x.clamp(0.0, 1.0);
+        1.0 - (1.0 - x) * (1.0 - x) * (1.0 - x)
+    };
+    let u_in = ease(t / BANNER_SLIDE);
+    let u_out = ease((t - (dur - BANNER_SLIDE_OUT)) / BANNER_SLIDE_OUT);
+    (u_in * (1.0 - u_out)).clamp(0.0, 1.0)
+}
+
+fn rgba(c: [u8; 3], a: f32) -> Color32 {
+    Color32::from_rgba_unmultiplied(c[0], c[1], c[2], (a.clamp(0.0, 1.0) * 255.0) as u8)
+}
+
+fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    [
+        (a[0] as f32 + (b[0] as f32 - a[0] as f32) * t) as u8,
+        (a[1] as f32 + (b[1] as f32 - a[1] as f32) * t) as u8,
+        (a[2] as f32 + (b[2] as f32 - a[2] as f32) * t) as u8,
+    ]
+}
+
+/// Vertical gradient across a convex polygon.
+fn grad_poly(p: &Painter, pts: Vec<Pos2>, top: Color32, bot: Color32) {
+    if pts.len() < 3 {
+        return;
+    }
+    let ymin = pts.iter().map(|q| q.y).fold(f32::INFINITY, f32::min);
+    let ymax = pts.iter().map(|q| q.y).fold(f32::NEG_INFINITY, f32::max);
+    let mut mesh = epaint::Mesh::default();
+    for q in &pts {
+        let t = if ymax > ymin { (q.y - ymin) / (ymax - ymin) } else { 0.0 };
+        let c = Color32::from_rgba_unmultiplied(
+            (top.r() as f32 + (bot.r() as f32 - top.r() as f32) * t) as u8,
+            (top.g() as f32 + (bot.g() as f32 - top.g() as f32) * t) as u8,
+            (top.b() as f32 + (bot.b() as f32 - top.b() as f32) * t) as u8,
+            (top.a() as f32 + (bot.a() as f32 - top.a() as f32) * t) as u8,
+        );
+        mesh.colored_vertex(*q, c);
+    }
+    for i in 1..pts.len() as u32 - 1 {
+        mesh.add_triangle(0, i, i + 1);
+    }
+    p.add(Shape::mesh(mesh));
+}
+
+fn banner_line(card: &Card) -> String {
+    if high_stress(card.stress) {
+        let mut pilot = crate::units::Pilot::new(card.pilot_id, &card.pilot);
+        pilot.stress = card.stress;
+        crate::characters::dialog_beat(crate::characters::PilotDramaKind::StressSpike, &pilot)
+    } else {
+        card.line.clone()
+    }
+}
+
+fn draw_pilot_banner(p: &Painter, view: Rect, s: f32, card: &Card, slide: f32, clock: f32) {
+    let w = view.width();
+    let h = view.height();
+    let dx = -(1.0 - slide) * w * 0.72;
+    let strained = high_stress(card.stress);
+    let accent = if strained {
+        Color32::from_rgb(255, 72, 58)
+    } else if card.pilot_id % 2 == 0 {
+        CYAN
+    } else {
+        Color32::from_rgb(255, 120, 190)
+    };
+    let poly = vec![
+        Pos2::new(view.min.x - 30.0 + dx, view.min.y + h * 0.16),
+        Pos2::new(view.min.x + w * 0.58 + dx, view.min.y - h * 0.02),
+        Pos2::new(view.min.x + w * 0.46 + dx, view.max.y + 20.0),
+        Pos2::new(view.min.x - 30.0 + dx, view.max.y + 20.0),
+    ];
+    let clip = Rect::from_min_max(
+        Pos2::new(view.min.x, view.min.y),
+        Pos2::new(view.min.x + w * 0.66, view.max.y),
+    );
+    let bp = p.with_clip_rect(clip.intersect(p.clip_rect()));
+    let top = if strained { [48, 8, 12] } else { [8, 16, 36] };
+    let bot = if strained { [92, 16, 22] } else { [16, 28, 58] };
+    grad_poly(&bp, poly.clone(), rgba(top, 0.94), rgba(bot, 0.94));
+    bp.add(Shape::line(vec![poly[0], poly[1]], st(3.0 * s, with_alpha(accent, 0.95))));
+    bp.add(Shape::line(vec![poly[3], poly[2]], st(2.0 * s, with_alpha(accent, 0.7))));
+    bp.add(Shape::line(vec![poly[1], poly[2]], st(4.0 * s, with_alpha(Color32::WHITE, 0.85))));
+
+    let tilt = -h * 0.18 / (w * 0.58);
+    speed_lines(&bp, view, s, clock, 28, view.min.y + h * 0.08, h * 0.86, tilt, dx * 0.35, -1.0, accent, Color32::WHITE, 0.10, 0.22);
+
+    let bust_h = h * 0.92;
+    let origin = Pos2::new(view.min.x + w * 0.20 + dx, view.min.y + h * 0.46);
+    paint_bust(&bp, origin, bust_h, card.pilot_id, strained);
+
+    let name = card.pilot.to_uppercase();
+    let line = banner_line(card);
+    let tx = view.min.x + 18.0 * s + dx;
+    let ty = view.min.y + h * 0.86;
+    let plate = Rect::from_min_size(
+        Pos2::new(tx - 8.0 * s, ty - 6.0 * s),
+        Vec2::new(w * 0.36, 72.0 * s),
+    );
+    bp.rect_filled(plate, 0.0, Color32::from_rgba_unmultiplied(4, 6, 14, 170));
+    slanted(
+        &bp,
+        Pos2::new(tx + 3.0 * s, ty + 3.0 * s),
+        &name,
+        34.0 * s,
+        Color32::from_rgba_unmultiplied(0, 0, 0, 200),
+        Align2::LEFT_TOP,
+    );
+    slanted(&bp, Pos2::new(tx, ty), &name, 34.0 * s, Color32::WHITE, Align2::LEFT_TOP);
+    bp.text(
+        Pos2::new(tx + 4.0 * s, ty + 40.0 * s),
+        Align2::LEFT_TOP,
+        line,
+        FontId::proportional(13.5 * s),
+        accent,
+    );
+}
+
+struct Look {
+    hair: [u8; 3],
+    hair_hi: [u8; 3],
+    suit: [u8; 3],
+    suit_dk: [u8; 3],
+    eye: [u8; 3],
+    long: bool,
+}
+
+fn look(id: u32) -> Look {
+    if id % 2 == 0 {
+        Look {
+            hair: [28, 36, 68],
+            hair_hi: [92, 120, 176],
+            suit: [46, 150, 196],
+            suit_dk: [18, 72, 112],
+            eye: [70, 168, 240],
+            long: false,
+        }
+    } else {
+        Look {
+            hair: [176, 48, 46],
+            hair_hi: [236, 128, 96],
+            suit: [196, 78, 150],
+            suit_dk: [112, 32, 86],
+            eye: [236, 132, 58],
+            long: true,
+        }
+    }
+}
+
+fn shade_poly(p: &Painter, pts: Vec<Pos2>, lit: Color32, shade: Color32) {
+    if pts.len() < 3 {
+        return;
+    }
+    let key = |q: Pos2| q.x * 0.8 + q.y * 0.55;
+    let lo = pts.iter().map(|q| key(*q)).fold(f32::INFINITY, f32::min);
+    let hi = pts.iter().map(|q| key(*q)).fold(f32::NEG_INFINITY, f32::max);
+    let mut mesh = epaint::Mesh::default();
+    for q in &pts {
+        let t = if hi > lo { (key(*q) - lo) / (hi - lo) } else { 0.0 };
+        let ch = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t) as u8;
+        mesh.colored_vertex(
+            *q,
+            Color32::from_rgba_unmultiplied(
+                ch(lit.r(), shade.r()),
+                ch(lit.g(), shade.g()),
+                ch(lit.b(), shade.b()),
+                ch(lit.a(), shade.a()),
+            ),
+        );
+    }
+    for i in 1..pts.len() as u32 - 1 {
+        mesh.add_triangle(0, i, i + 1);
+    }
+    p.add(Shape::mesh(mesh));
+}
+
+fn paint_bust(p: &Painter, origin: Pos2, height: f32, pilot_id: u32, strained: bool) {
+    let k = height / 520.0;
+    let lk = look(pilot_id);
+    let at = |x: f32, y: f32| origin + Vec2::new(x * k, y * k);
+    let poly = |pts: &[(f32, f32)]| pts.iter().map(|&(x, y)| at(x, y)).collect::<Vec<_>>();
+    let skin = [248, 216, 192];
+    let skin_sh = [176, 112, 108];
+    let hair = rgba(lk.hair, 1.0);
+    let hair_hi = rgba(lk.hair_hi, 1.0);
+
+    // Back hair. Nori's bob ends in strand cuts so it doesn't read as a helmet.
+    let back: &[(f32, f32)] = if lk.long {
+        &[
+            (-86.0, -140.0), (-16.0, -190.0), (72.0, -166.0), (122.0, -86.0),
+            (136.0, 36.0), (112.0, 176.0), (78.0, 214.0), (90.0, 64.0),
+            (42.0, -70.0), (-74.0, -16.0), (-122.0, 48.0), (-132.0, -36.0),
+        ]
+    } else {
+        &[
+            (-90.0, -112.0), (-28.0, -178.0), (56.0, -170.0), (110.0, -104.0),
+            (116.0, -16.0), (98.0, 10.0), (82.0, 58.0), (62.0, 8.0),
+            (40.0, 62.0), (16.0, 6.0), (-8.0, 60.0), (-34.0, 8.0),
+            (-60.0, 56.0), (-90.0, 12.0), (-126.0, -28.0),
+        ]
+    };
+    shade_poly(p, poly(back), hair_hi, hair);
+
+    shade_poly(
+        p,
+        poly(&[
+            (-168.0, 250.0), (-146.0, 166.0), (-74.0, 126.0), (-20.0, 116.0),
+            (42.0, 124.0), (120.0, 152.0), (156.0, 216.0), (168.0, 270.0), (-176.0, 270.0),
+        ]),
+        rgba(mix_rgb(lk.suit, [255, 255, 255], 0.22), 1.0),
+        rgba(lk.suit_dk, 1.0),
+    );
+    shade_poly(
+        p,
+        poly(&[(-32.0, 148.0), (44.0, 144.0), (56.0, 250.0), (-44.0, 252.0)]),
+        rgba([246, 246, 250], 1.0),
+        rgba([176, 184, 200], 1.0),
+    );
+    p.circle_filled(at(8.0, 196.0), 13.0 * k, Color32::from_rgb(214, 46, 42));
+    p.circle_filled(at(4.0, 192.0), 5.0 * k, Color32::from_rgb(255, 170, 150));
+    shade_poly(
+        p,
+        poly(&[(-38.0, 126.0), (48.0, 122.0), (42.0, 150.0), (-34.0, 154.0)]),
+        rgba(lk.suit_dk, 1.0),
+        rgba(mix_rgb(lk.suit_dk, [0, 0, 0], 0.35), 1.0),
+    );
+    shade_poly(
+        p,
+        poly(&[(-18.0, 76.0), (34.0, 72.0), (36.0, 136.0), (-22.0, 140.0)]),
+        rgba(skin, 1.0),
+        rgba(skin_sh, 1.0),
+    );
+
+    // 3/4 head turned toward screen right: centreline and chin sit right,
+    // the near (left) jaw is full, the far (right) jaw falls away sooner.
+    shade_poly(
+        p,
+        poly(&[
+            (-70.0, -76.0), (-18.0, -114.0), (46.0, -106.0), (78.0, -60.0),
+            (84.0, -14.0), (98.0, 10.0), (86.0, 24.0), (74.0, 40.0),
+            (58.0, 66.0), (30.0, 92.0), (-6.0, 76.0), (-48.0, 42.0),
+            (-74.0, 0.0), (-82.0, -36.0),
+        ]),
+        rgba(skin, 1.0),
+        rgba(skin_sh, 1.0),
+    );
+    // Far ear, small, on the turned side.
+    p.add(Shape::convex_polygon(
+        poly(&[(78.0, -16.0), (90.0, -22.0), (92.0, 10.0), (78.0, 16.0)]),
+        rgba(skin_sh, 1.0),
+        st(0.0, Color32::TRANSPARENT),
+    ));
+
+    // Near eye large; far eye narrower and a touch higher.
+    eye(p, at(-16.0, -14.0), 26.0 * k, 16.0 * k, lk.eye, true, strained, k);
+    eye(p, at(52.0, -20.0), 10.0 * k, 9.0 * k, lk.eye, false, strained, k);
+
+    let brow = if strained { 8.0 } else { 0.0 };
+    p.line_segment([at(-46.0, -40.0), at(6.0, -46.0 + brow)], st(4.2 * k, hair));
+    p.line_segment([at(40.0, -46.0 + brow), at(66.0, -40.0)], st(3.0 * k, hair));
+
+    // Nose on the turned side, bridge then a tip pointing right.
+    // Shadow under the profile nose, on the turned side.
+    shade_poly(
+        p,
+        poly(&[(78.0, -2.0), (96.0, 10.0), (86.0, 22.0), (74.0, 18.0)]),
+        rgba([232, 176, 156], 0.15),
+        rgba([168, 104, 98], 0.85),
+    );
+    p.line_segment([at(70.0, 22.0), at(84.0, 24.0)], st(1.8 * k, rgba([150, 88, 86], 0.9)));
+
+    if strained {
+        p.add(Shape::convex_polygon(
+            poly(&[(22.0, 48.0), (54.0, 44.0), (50.0, 62.0), (24.0, 64.0)]),
+            Color32::from_rgb(92, 32, 40),
+            st(1.4 * k, Color32::from_rgb(48, 22, 28)),
+        ));
+        p.line_segment([at(28.0, 52.0), at(48.0, 49.0)], st(1.6 * k, Color32::from_rgb(240, 220, 214)));
+    } else {
+        p.line_segment([at(24.0, 52.0), at(54.0, 47.0)], st(2.4 * k, Color32::from_rgb(150, 64, 70)));
+    }
+
+    // Front hair and bangs, shaded smoothly.
+    let front: &[(f32, f32)] = if lk.long {
+        &[
+            (-74.0, -58.0), (-80.0, -110.0), (-34.0, -158.0), (26.0, -170.0),
+            (80.0, -138.0), (100.0, -74.0), (80.0, -54.0), (64.0, -84.0),
+            (42.0, -64.0), (24.0, -94.0), (4.0, -62.0), (-16.0, -90.0),
+            (-42.0, -60.0), (-56.0, -76.0),
+        ]
+    } else {
+        &[
+            (-80.0, -54.0), (-94.0, -98.0), (-46.0, -152.0), (12.0, -174.0),
+            (70.0, -148.0), (100.0, -92.0), (86.0, -58.0), (68.0, -76.0),
+            (50.0, -58.0), (32.0, -82.0), (10.0, -60.0), (-10.0, -86.0),
+            (-30.0, -58.0), (-48.0, -78.0), (-64.0, -52.0),
+        ]
+    };
+    shade_poly(p, poly(front), hair_hi, hair);
+    if lk.long {
+        shade_poly(
+            p,
+            poly(&[(72.0, -68.0), (100.0, -36.0), (110.0, 74.0), (88.0, 124.0), (76.0, 22.0)]),
+            hair,
+            rgba(mix_rgb(lk.hair, [20, 8, 8], 0.45), 1.0),
+        );
+    } else {
+        // Strand cuts live in the bangs, above the eyes.
+        for (x0, x1) in [(-58.0, -50.0), (-24.0, -16.0), (14.0, 22.0), (48.0, 56.0)] {
+            p.line_segment([at(x0, -128.0), at(x1, -78.0)], st(2.4 * k, rgba(mix_rgb(lk.hair, [0, 0, 0], 0.4), 0.75)));
+        }
+    }
+    p.line_segment(
+        [at(-34.0, -130.0), at(30.0, -144.0)],
+        st(6.0 * k, rgba(mix_rgb(lk.hair_hi, [255, 255, 255], 0.35), 0.55)),
+    );
+
+    for (x, y, flip) in [(-80.0, -76.0, -1.0), (76.0, -84.0, 1.0)] {
+        shade_poly(
+            p,
+            poly(&[
+                (x, y),
+                (x + flip * 28.0, y + 8.0),
+                (x + flip * 24.0, y + 28.0),
+                (x - flip * 2.0, y + 20.0),
+            ]),
+            rgba([236, 64, 52], 1.0),
+            rgba([150, 24, 28], 1.0),
+        );
+        p.circle_filled(at(x + flip * 12.0, y + 14.0), 4.0 * k, Color32::from_rgb(255, 210, 180));
+    }
+
+    if strained {
+        p.line_segment([at(80.0, -64.0), at(86.0, 12.0)], st(5.0 * k, rgba([255, 64, 48], 0.85)));
+        p.line_segment([at(70.0, 18.0), at(42.0, 78.0)], st(4.0 * k, rgba([255, 80, 60], 0.75)));
+        p.line_segment([at(92.0, -118.0), at(110.0, -36.0)], st(4.0 * k, rgba([255, 70, 54], 0.7)));
+        for (x, y, sc) in [(60.0, -4.0, 1.0), (64.0, 22.0, 0.75), (-50.0, 10.0, 0.7)] {
+            p.add(Shape::convex_polygon(
+                poly(&[
+                    (x, y - 10.0 * sc),
+                    (x + 6.0 * sc, y + 2.0 * sc),
+                    (x, y + 10.0 * sc),
+                    (x - 6.0 * sc, y + 2.0 * sc),
+                ]),
+                rgba([186, 226, 255], 0.9),
+                st(1.0 * k, rgba([80, 140, 190], 0.8)),
+            ));
+        }
+    }
+}
+
+fn eye(p: &Painter, c: Pos2, ew: f32, eh: f32, iris: [u8; 3], lit: bool, strained: bool, k: f32) {
+    let ink = Color32::from_rgb(28, 18, 24);
+    let sclera = if strained { Color32::from_rgb(255, 236, 232) } else { Color32::from_rgb(250, 250, 252) };
+    // Open almond, no outline, so it doesn't read as glasses.
+    p.add(Shape::convex_polygon(
+        vec![
+            c + Vec2::new(-ew, eh * 0.1),
+            c + Vec2::new(-ew * 0.2, -eh * 0.85),
+            c + Vec2::new(ew * 0.7, -eh * 0.55),
+            c + Vec2::new(ew, eh * 0.05),
+            c + Vec2::new(ew * 0.2, eh * 0.7),
+            c + Vec2::new(-ew * 0.55, eh * 0.55),
+        ],
+        sclera,
+        st(0.0, Color32::TRANSPARENT),
+    ));
+    let ir = eh * if lit { 0.72 } else { 0.62 };
+    p.circle_filled(c + Vec2::new(ew * 0.08, eh * 0.02), ir, rgba(iris, 1.0));
+    p.circle_filled(c + Vec2::new(ew * 0.08, eh * 0.06), ir * 0.46, Color32::from_rgb(18, 14, 24));
+    p.circle_filled(c + Vec2::new(-ir * 0.28, -ir * 0.32), ir * if lit { 0.34 } else { 0.22 }, Color32::WHITE);
+    let drop = if strained { eh * 0.32 } else { 0.0 };
+    p.line_segment(
+        [c + Vec2::new(-ew * 1.05, eh * 0.05 + drop), c + Vec2::new(ew * 1.05, -eh * 0.62 + drop * 0.35)],
+        st(if lit { 3.6 * k } else { 2.6 * k }, ink),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn banner_slides_in_holds_and_slides_out() {
+        let dur = PLAYER_SECS;
+        assert!(banner_slide(0.0, dur) <= 0.001);
+        assert!(banner_slide(BANNER_SLIDE, dur) > 0.95);
+        assert!(banner_slide(dur * 0.5, dur) > 0.95);
+        assert!(banner_slide(dur, dur) <= 0.001);
+        assert!(banner_slide(BANNER_SLIDE * 0.4, dur) > banner_slide(BANNER_SLIDE * 0.1, dur));
+    }
+
+    #[test]
+    fn stress_selection_uses_drama_line_at_high_stress() {
+        assert!(!high_stress(0.69));
+        assert!(high_stress(0.70));
+        assert!(high_stress(1.0));
+        let mut card = Card {
+            angel: None,
+            title: "PALLET RIFLE".into(),
+            sub: String::new(),
+            line: "Vesper: \"Pallet Rifle!\"".into(),
+            pilot: "Vesper".into(),
+            pilot_id: 1,
+            mech_id: 1,
+            attacker: 1,
+            target: 10,
+            stress: 0.2,
+        };
+        assert_eq!(banner_line(&card), "Vesper: \"Pallet Rifle!\"");
+        card.stress = 1.0;
+        let drama = banner_line(&card);
+        assert_ne!(drama, card.line);
+        assert!(!drama.is_empty());
+        let mut pilot = crate::units::Pilot::new(1, "Vesper");
+        pilot.stress = 1.0;
+        assert_eq!(
+            drama,
+            crate::characters::dialog_beat(crate::characters::PilotDramaKind::StressSpike, &pilot)
+        );
+    }
+
+    #[test]
+    fn attack_name_starts_clear_of_the_pilot_banner() {
+        for (w, h) in [(1280.0, 800.0), (1100.0, 720.0), (800.0, 600.0), (640.0, 480.0)] {
+            let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+            let sh = (h * 0.11f32).clamp(48.0, 84.0);
+            let strip_top = h * 0.58 - sh;
+            let start = banner_right(view, strip_top) + 18.0;
+            assert!(start > banner_right(view, strip_top));
+            assert!(start < w - 40.0, "no room for the attack name at {w}x{h}");
+            let band_h = (h * 0.2f32).clamp(90.0, 170.0);
+            let cy = h * 0.58;
+            let band_start = banner_right(view, cy - band_h * 0.5) + 18.0;
+            assert!(band_start < w - 40.0);
+            // Higher on the diagonal is further right, so clearing the strip top clears the title.
+            assert!(banner_right(view, strip_top) >= banner_right(view, strip_top + sh));
+        }
+    }
 }
