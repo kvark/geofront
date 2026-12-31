@@ -443,7 +443,8 @@ impl Game {
             quit_after = Some(quit_after.map(|t| f32::max(t, floor)).unwrap_or(floor));
         }
 
-        let arena = render::Arena::spawn(&mut engine, view_mode, &mission);
+        let base = base::Base::new();
+        let arena = render::Arena::spawn(&mut engine, view_mode, &mission, base.surface_scars());
         let fly = render::FlyCam::for_mode(view_mode);
 
         Self {
@@ -451,7 +452,7 @@ impl Game {
             window,
             egui_state,
             mission,
-            base: base::Base::new(),
+            base,
             arena,
             view_mode,
             selected_player: 0,
@@ -1165,7 +1166,7 @@ impl Game {
                 if self.view_mode == render::ViewMode::Battle {
                     self.arena.clear(&mut self.engine);
                     self.arena =
-                        render::Arena::spawn(&mut self.engine, self.view_mode, &self.mission);
+                        render::Arena::spawn(&mut self.engine, self.view_mode, &self.mission, self.base.surface_scars());
                 }
             }
             ui::HudAction::SetView(mode) => {
@@ -1176,7 +1177,7 @@ impl Game {
                     self.enemy_step_timer = 0.0;
                     self.engine
                         .set_raster_config(dusk_raster_config(mode));
-                    self.arena = render::Arena::spawn(&mut self.engine, mode, &self.mission);
+                    self.arena = render::Arena::spawn(&mut self.engine, mode, &self.mission, self.base.surface_scars());
                     self.fly = render::FlyCam::for_mode(mode);
                 }
             }

@@ -38,9 +38,12 @@ pub enum Layer {
     Forest,
     Pyramid,
     ShaftGlow,
+    Soot,
+    Sheet,
+    Pipe,
 }
 
-pub const LAYERS: [Layer; 19] = [
+pub const LAYERS: [Layer; 22] = [
     Layer::ConcreteWarm,
     Layer::ConcreteCool,
     Layer::ConcreteDark,
@@ -60,6 +63,9 @@ pub const LAYERS: [Layer; 19] = [
     Layer::Forest,
     Layer::Pyramid,
     Layer::ShaftGlow,
+    Layer::Soot,
+    Layer::Sheet,
+    Layer::Pipe,
 ];
 
 pub struct MatSpec {
@@ -91,6 +97,9 @@ impl Layer {
             Layer::Forest => "forest",
             Layer::Pyramid => "pyramid",
             Layer::ShaftGlow => "shaft-glow",
+            Layer::Soot => "soot",
+            Layer::Sheet => "sheet",
+            Layer::Pipe => "pipe",
         }
     }
 
@@ -124,6 +133,10 @@ impl Layer {
             Layer::Forest => m([0.32, 0.62, 0.12], 0.0, 0.92, [0.30, 1.35, 0.12]),
             Layer::Pyramid => m([0.22, 0.25, 0.31], 0.22, 0.56, [0.02, 0.02, 0.03]),
             Layer::ShaftGlow => m([1.0, 0.94, 0.78], 0.0, 1.0, [2.8, 2.35, 1.55]),
+            // Mission scars: soot decals and repair sheeting.
+            Layer::Soot => m([0.025, 0.018, 0.016], 0.0, 1.0, [0.0; 3]),
+            Layer::Sheet => m([0.62, 0.78, 0.82], 0.0, 0.75, [0.08, 0.14, 0.16]),
+            Layer::Pipe => m([0.10, 0.10, 0.11], 0.25, 0.6, [0.0; 3]),
         }
     }
 
@@ -193,10 +206,38 @@ impl PopupSpec {
     }
 }
 
+/// One hero-ring tower footprint, used to place last-mission scars.
+#[derive(Clone, Copy, Debug)]
+pub struct Block {
+    pub x0: f32,
+    pub z0: f32,
+    pub x1: f32,
+    pub z1: f32,
+    pub height: f32,
+    /// Distance in cells from the fight grid. 1 is the nearest ring.
+    pub ring: i32,
+}
+
+impl Block {
+    pub fn cx(self) -> f32 {
+        (self.x0 + self.x1) * 0.5
+    }
+    pub fn cz(self) -> f32 {
+        (self.z0 + self.z1) * 0.5
+    }
+    pub fn w(self) -> f32 {
+        self.x1 - self.x0
+    }
+    pub fn d(self) -> f32 {
+        self.z1 - self.z0
+    }
+}
+
 pub struct Skyline {
     pub city: LayerSet,
     pub popup_models: Vec<LayerSet>,
     pub popups: Vec<PopupSpec>,
+    pub blocks: Vec<Block>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -529,7 +570,7 @@ fn east_factor(cx: i32) -> bool {
 /// Hero canyon ring around the fight grid (same cells the Kenney pass used,
 /// street and gameplay grid untouched). East of the grid the towers stay
 /// low so the battle camera sees the sunset skyline over the street end.
-fn hero_ring(set: &mut LayerSet, rng: &mut Rng, reserved: &[(i32, i32)]) {
+fn hero_ring(set: &mut LayerSet, rng: &mut Rng, reserved: &[(i32, i32)], blocks: &mut Vec<Block>) {
     let mut taken = vec![false; ((GRID + 2 * MARGIN) * (GRID + 2 * MARGIN)) as usize];
     let idx = |x: i32, z: i32| ((x + MARGIN) * (GRID + 2 * MARGIN) + (z + MARGIN)) as usize;
     for x in -MARGIN..GRID + MARGIN {
@@ -583,6 +624,14 @@ fn hero_ring(set: &mut LayerSet, rng: &mut Rng, reserved: &[(i32, i32)]) {
             };
             let style = pick_style(rng, h);
             tower(set, rng, lot, h, style);
+            blocks.push(Block {
+                x0: lot.x0,
+                z0: lot.z0,
+                x1: lot.x1,
+                z1: lot.z1,
+                height: h,
+                ring,
+            });
         }
     }
 }
@@ -1497,8 +1546,9 @@ const POPUP_SITES: [(i32, i32, usize, f32); 6] = [
 pub fn build() -> Skyline {
     let mut rng = Rng::new(0x70_4b_79_03);
     let mut city = LayerSet::new();
+    let mut blocks = Vec::new();
     let reserved: Vec<(i32, i32)> = POPUP_SITES.iter().map(|&(x, z, _, _)| (x, z)).collect();
-    hero_ring(&mut city, &mut rng, &reserved);
+    hero_ring(&mut city, &mut rng, &reserved, &mut blocks);
     street_blast_plates(&mut city);
     far_field(&mut city, &mut rng);
     pylons(&mut city);
@@ -1525,7 +1575,7 @@ pub fn build() -> Skyline {
             period: 70.0 + 9.0 * i as f32,
         });
     }
-    Skyline { city, popup_models, popups }
+    Skyline { city, popup_models, popups, blocks }
 }
 
 #[cfg(test)]
