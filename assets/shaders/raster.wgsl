@@ -62,6 +62,9 @@ struct VertexOutput {
     @location(4) uv: vec2<f32>,
     // G1 cel: 0 rigid, 1 skinned (mech / Angel), 2 inverted-hull outline.
     @location(5) @interpolate(flat) kind: f32,
+    // Part-local coordinates so CLASS_UNIT panel seams & organic grain stay
+    // locked to each rigid limb as it swings and rotates.
+    @location(6) local_pos: vec3<f32>,
 }
 
 var<uniform> frame_params: RasterFrameParams;
@@ -189,6 +192,7 @@ fn raster_vertex(
     out.tangent = t;
     out.bitangent = b;
     out.uv = input.tex_coords;
+    out.local_pos = position;
     return out;
 }
 
@@ -498,28 +502,29 @@ fn raster_fs(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
     var unit_rough = clamp(draw_params.material.z * mr_sample.y, 0.0, 1.0);
     if w_unit > 0.5 && pdetail > 0.01 {
         let u_mat = input.uv.y;
-        let wp = input.world_pos;
+        let lp = input.local_pos;
         if u_mat < 0.2 {
-            // Eva armor: crisp anime mecha panel seams & subtle metallic sheen.
-            let py = abs(fract(wp.y * 2.4) - 0.5);
-            let px = abs(fract((wp.x + wp.z) * 1.9) - 0.5);
-            let seam = max(smoothstep(0.475, 0.498, py), smoothstep(0.482, 0.498, px) * 0.75);
-            let bevel = smoothstep(0.45, 0.475, py) * (1.0 - smoothstep(0.475, 0.49, py)) * 0.08;
-            base_color *= (1.0 - seam * 0.22 * pdetail + bevel * pdetail);
+            // Eva armor: crisp anime mecha panel seams & subtle metallic sheen,
+            // locked to part-local coordinates so seams never slide on swinging limbs.
+            let py = abs(fract(lp.y * 3.0) - 0.5);
+            let px = abs(fract((lp.x + lp.z) * 2.4) - 0.5);
+            let seam = max(smoothstep(0.472, 0.498, py), smoothstep(0.480, 0.498, px) * 0.78);
+            let bevel = smoothstep(0.445, 0.472, py) * (1.0 - smoothstep(0.472, 0.49, py)) * 0.10;
+            base_color *= (1.0 - seam * 0.26 * pdetail + bevel * pdetail);
             unit_rough = clamp(unit_rough - bevel * 0.25, 0.15, 0.95);
         } else if u_mat < 0.4 {
-            // Eva ribbed elastomer under-suit & umbilical cable.
-            let rib = 0.5 + 0.5 * sin(wp.y * 38.0 + (wp.x + wp.z) * 14.0);
+            // Eva ribbed elastomer under-suit & umbilical cable (part-local).
+            let rib = 0.5 + 0.5 * sin(lp.y * 42.0 + (lp.x + lp.z) * 16.0);
             base_color *= mix(0.84, 1.06, rib * pdetail);
         } else if u_mat < 0.6 {
-            // Angel organic hide / glossy chitin: sinew striations.
-            let sinew = sin(wp.y * 15.0 + sin(wp.x * 6.0 - wp.z * 6.0) * 1.6);
+            // Angel organic hide / glossy chitin: sinew striations (part-local).
+            let sinew = sin(lp.y * 16.0 + sin(lp.x * 7.0 - lp.z * 7.0) * 1.6);
             let grain = smoothstep(-0.2, 0.85, sinew);
             base_color *= mix(0.88, 1.08, grain * pdetail);
             unit_rough = clamp(unit_rough + (0.5 - grain) * 0.10, 0.18, 0.92);
         } else if u_mat < 0.8 {
-            // Angel ivory bone: warm striation & subtle fissure darkening.
-            let crack = abs(fract(wp.y * 5.2 + sin(wp.x * 9.0 + wp.z * 9.0) * 0.18) - 0.5);
+            // Angel ivory bone: warm striation & subtle fissure darkening (part-local).
+            let crack = abs(fract(lp.y * 5.8 + sin(lp.x * 10.0 + lp.z * 10.0) * 0.18) - 0.5);
             let fissure = smoothstep(0.46, 0.498, crack);
             base_color *= (1.0 - fissure * 0.18 * pdetail);
         }

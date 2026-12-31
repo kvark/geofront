@@ -465,37 +465,37 @@ fn eva(kind: UnitKind) -> Rig {
             }
         }
 
-        // Broad sculpted ribcage & hunched upper chest carapace.
+        // Broad, deep sculpted ribcage & hunched upper chest carapace.
         s.loft(UL::Plate, &[
-            xz_ring(0.0, 2.30, 0.01, 0.21, 0.16, 10),
-            xz_ring(0.0, 2.52, 0.02, 0.29, 0.21, 10),
-            xz_ring(0.0, 2.76, -0.01, 0.34, 0.22, 10),
-            xz_ring(0.0, 2.94, -0.04, 0.26, 0.18, 10),
+            xz_ring(0.0, 2.28, 0.01, 0.23, 0.18, 10),
+            xz_ring(0.0, 2.52, 0.03, 0.33, 0.25, 10),
+            xz_ring(0.0, 2.78, 0.00, 0.39, 0.27, 10),
+            xz_ring(0.0, 2.96, -0.04, 0.30, 0.22, 10),
         ], true, true);
 
-        // Layered V-shaped pectoral armour plates (front chest).
+        // Deep layered V-shaped pectoral armour plates (front chest).
         for sx in [-1.0f32, 1.0] {
             s.convex(UL::Plate2, &[
-                v(sx * 0.04, 2.36, 0.16), v(sx * 0.24, 2.42, 0.15),
-                v(sx * 0.05, 2.86, 0.23), v(sx * 0.33, 2.82, 0.21),
-                v(sx * 0.04, 2.38, 0.22), v(sx * 0.23, 2.46, 0.22),
-                v(sx * 0.05, 2.82, 0.28), v(sx * 0.30, 2.78, 0.25),
+                v(sx * 0.04, 2.34, 0.18), v(sx * 0.28, 2.42, 0.17),
+                v(sx * 0.05, 2.88, 0.26), v(sx * 0.37, 2.84, 0.23),
+                v(sx * 0.04, 2.38, 0.27), v(sx * 0.26, 2.48, 0.26),
+                v(sx * 0.05, 2.84, 0.34), v(sx * 0.34, 2.80, 0.30),
             ]);
             // Iconic diagonal chest accent stripe.
             s.convex(UL::Accent, &[
-                v(sx * 0.07, 2.56, 0.245), v(sx * 0.28, 2.72, 0.245),
-                v(sx * 0.07, 2.63, 0.260), v(sx * 0.28, 2.79, 0.255),
-                v(sx * 0.07, 2.56, 0.22), v(sx * 0.28, 2.72, 0.22),
+                v(sx * 0.07, 2.56, 0.300), v(sx * 0.31, 2.74, 0.292),
+                v(sx * 0.07, 2.64, 0.316), v(sx * 0.31, 2.82, 0.304),
+                v(sx * 0.07, 2.56, 0.26), v(sx * 0.31, 2.74, 0.25),
             ]);
-            // Clavicle collar guards rising beside the neck.
+            // Broad clavicle collar guards rising beside the neck.
             s.convex(UL::Plate, &[
-                v(sx * 0.11, 2.88, -0.10), v(sx * 0.11, 2.88, 0.18),
-                v(sx * 0.24, 2.96, -0.12), v(sx * 0.24, 2.96, 0.14),
-                v(sx * 0.15, 3.12, -0.06), v(sx * 0.15, 3.08, 0.12),
+                v(sx * 0.11, 2.88, -0.14), v(sx * 0.11, 2.88, 0.22),
+                v(sx * 0.28, 2.98, -0.16), v(sx * 0.28, 2.98, 0.18),
+                v(sx * 0.17, 3.16, -0.08), v(sx * 0.17, 3.12, 0.15),
             ]);
         }
         // Central glowing sternum indicator.
-        s.block(UL::Glow, v(0.0, 2.64, 0.265), v(0.024, 0.16, 0.014));
+        s.block(UL::Glow, v(0.0, 2.64, 0.325), v(0.028, 0.17, 0.016));
 
         // Hunched dorsal spine — 6 overlapping vertebral armor plates & entry-plug hatch.
         for i in 0..6 {
@@ -543,56 +543,61 @@ fn eva(kind: UnitKind) -> Rig {
             s.tube(UL::Dark, v(0.0, y, -0.02 + i as f32 * 0.012), v(0.0, y + 0.055, -0.01 + i as f32 * 0.012), 0.082, 0.076);
         }
 
-        // BOTH iconic tall Evangelion shoulder pylons + rounded shoulder pauldrons.
+        // BOTH iconic tall Evangelion shoulder pylons + broad sculpted shoulder pauldrons.
         for sx in [-1.0f32, 1.0] {
-            s.ball(UL::Dark, v(sx * 0.36, 2.78, 0.0), 0.145);
-            // Sculpted rounded shoulder armor cap.
-            s.ellipsoid(UL::Plate, v(sx * 0.39, 2.82, 0.0), v(0.14, 0.16, 0.18));
-            s.block(UL::Accent, v(sx * 0.51, 2.82, 0.0), v(0.018, 0.055, 0.13));
+            s.ball(UL::Dark, v(sx * 0.40, 2.78, 0.0), 0.165);
+            // Broad, muscular rounded shoulder pauldron & outer armor lip.
+            s.ellipsoid(UL::Plate, v(sx * 0.44, 2.82, 0.0), v(0.18, 0.20, 0.23));
+            s.convex(UL::Plate2, &[
+                v(sx * 0.42, 2.94, -0.21), v(sx * 0.42, 2.94, 0.21),
+                v(sx * 0.62, 2.78, -0.19), v(sx * 0.62, 2.78, 0.19),
+                v(sx * 0.56, 2.60, -0.15), v(sx * 0.56, 2.60, 0.15),
+            ]);
+            s.block(UL::Accent, v(sx * 0.605, 2.79, 0.0), v(0.018, 0.062, 0.165));
 
             if !bastion {
-                // Coil (Unit-01): tall, sleek, swept-back twin pylons with lime stripes & glow slit.
+                // Coil (Unit-01): tall, broad, swept-back twin pylons with lime stripes & glow slit.
                 let r0 = vec![
-                    v(sx * 0.34, 2.86, -0.19), v(sx * 0.54, 2.86, -0.19),
-                    v(sx * 0.56, 2.86, 0.16), v(sx * 0.34, 2.86, 0.16),
+                    v(sx * 0.36, 2.86, -0.23), v(sx * 0.60, 2.86, -0.23),
+                    v(sx * 0.62, 2.86, 0.21), v(sx * 0.36, 2.86, 0.21),
                 ];
                 let r1 = vec![
-                    v(sx * 0.37, 3.38, -0.25), v(sx * 0.55, 3.38, -0.25),
-                    v(sx * 0.57, 3.34, 0.11), v(sx * 0.37, 3.34, 0.11),
+                    v(sx * 0.39, 3.42, -0.29), v(sx * 0.61, 3.42, -0.29),
+                    v(sx * 0.63, 3.38, 0.14), v(sx * 0.39, 3.38, 0.14),
                 ];
                 let r2 = vec![
-                    v(sx * 0.40, 3.84, -0.31), v(sx * 0.53, 3.84, -0.31),
-                    v(sx * 0.54, 3.72, -0.04), v(sx * 0.40, 3.72, -0.04),
+                    v(sx * 0.42, 3.92, -0.35), v(sx * 0.58, 3.92, -0.35),
+                    v(sx * 0.59, 3.78, -0.04), v(sx * 0.42, 3.78, -0.04),
                 ];
                 s.loft(UL::Plate, &[r0, r1, r2], true, true);
                 // Recessed inner obsidian face & lime-green Unit-01 caution stripes.
-                s.block(UL::Plate2, v(sx * 0.46, 3.36, 0.10), v(0.065, 0.28, 0.025));
-                s.block(UL::Accent, v(sx * 0.565, 3.22, -0.06), v(0.012, 0.055, 0.155));
-                s.block(UL::Accent, v(sx * 0.555, 3.46, -0.10), v(0.012, 0.045, 0.140));
-                s.block(UL::Glow, v(sx * 0.562, 3.34, -0.08), v(0.010, 0.022, 0.12));
+                s.block(UL::Plate2, v(sx * 0.50, 3.38, 0.135), v(0.080, 0.30, 0.028));
+                s.block(UL::Accent, v(sx * 0.625, 3.22, -0.07), v(0.014, 0.062, 0.190));
+                s.block(UL::Accent, v(sx * 0.615, 3.48, -0.11), v(0.014, 0.052, 0.172));
+                s.block(UL::Glow, v(sx * 0.622, 3.35, -0.09), v(0.012, 0.024, 0.145));
             } else {
-                // Bastion (Unit-00): broad, angular white pylons with cobalt top caps & orange bands.
+                // Bastion (Unit-00): broad, commanding white pylons with cobalt top caps & orange bands.
                 let r0 = vec![
-                    v(sx * 0.35, 2.86, -0.21), v(sx * 0.58, 2.86, -0.21),
-                    v(sx * 0.59, 2.86, 0.19), v(sx * 0.35, 2.86, 0.19),
+                    v(sx * 0.37, 2.86, -0.25), v(sx * 0.63, 2.86, -0.25),
+                    v(sx * 0.64, 2.86, 0.23), v(sx * 0.37, 2.86, 0.23),
                 ];
                 let r1 = vec![
-                    v(sx * 0.38, 3.38, -0.23), v(sx * 0.57, 3.38, -0.23),
-                    v(sx * 0.58, 3.34, 0.15), v(sx * 0.38, 3.34, 0.15),
+                    v(sx * 0.40, 3.42, -0.27), v(sx * 0.62, 3.42, -0.27),
+                    v(sx * 0.63, 3.38, 0.18), v(sx * 0.40, 3.38, 0.18),
                 ];
                 let r2 = vec![
-                    v(sx * 0.41, 3.68, -0.25), v(sx * 0.54, 3.68, -0.25),
-                    v(sx * 0.55, 3.62, 0.04), v(sx * 0.41, 3.62, 0.04),
+                    v(sx * 0.43, 3.76, -0.29), v(sx * 0.59, 3.76, -0.29),
+                    v(sx * 0.60, 3.68, 0.05), v(sx * 0.43, 3.68, 0.05),
                 ];
                 s.loft(UL::Plate, &[r0, r1], true, true);
                 // Cobalt-blue top cap on each pylon.
                 let r1b = vec![
-                    v(sx * 0.38, 3.36, -0.23), v(sx * 0.57, 3.36, -0.23),
-                    v(sx * 0.58, 3.32, 0.15), v(sx * 0.38, 3.32, 0.15),
+                    v(sx * 0.40, 3.40, -0.27), v(sx * 0.62, 3.40, -0.27),
+                    v(sx * 0.63, 3.36, 0.18), v(sx * 0.40, 3.36, 0.18),
                 ];
                 s.loft(UL::Plate2, &[r1b, r2], true, true);
-                s.block(UL::Accent, v(sx * 0.585, 3.16, -0.02), v(0.012, 0.065, 0.17));
-                s.block(UL::Glow, v(sx * 0.47, 3.46, 0.135), v(0.065, 0.032, 0.015));
+                s.block(UL::Accent, v(sx * 0.635, 3.16, -0.02), v(0.014, 0.072, 0.205));
+                s.block(UL::Glow, v(sx * 0.51, 3.50, 0.165), v(0.075, 0.036, 0.018));
             }
         }
         s.smooth(UL::Plate);
@@ -664,35 +669,35 @@ fn eva(kind: UnitKind) -> Rig {
         s.smooth(UL::Plate);
     });
 
-    // 3..6: Long, lean sculpted Evangelion arms (bicep cuff, elbow guard, forearm bracer, 4-fingered hand).
+    // 3..6: Long, athletic sculpted Evangelion arms (bicep cuff, elbow guard, forearm bracer, 4-fingered hand).
     for sx in [-1.0f32, 1.0] {
-        let sh = v(sx * 0.42, 2.74, 0.0);
-        let el = v(sx * 0.47, 1.98, -0.03);
-        let wr = v(sx * 0.48, 1.24, 0.08);
-        let upper = b.abs("arm-u", Some(torso), sh, rx(-0.14) * rz(sx * 0.06), |s| {
-            // Lean anatomical upper arm under-suit.
+        let sh = v(sx * 0.48, 2.74, 0.0);
+        let el = v(sx * 0.52, 1.98, -0.02);
+        let wr = v(sx * 0.52, 1.24, 0.09);
+        let upper = b.abs("arm-u", Some(torso), sh, rx(-0.14) * rz(sx * 0.05), |s| {
+            // Athletic upper arm under-suit.
             s.tube_curve(UL::Dark, &[
-                (sh, 0.088),
-                (sh.lerp(el, 0.45), 0.080),
-                (el, 0.068),
+                (sh, 0.108),
+                (sh.lerp(el, 0.45), 0.096),
+                (el, 0.080),
             ], 8, true, true);
-            // Armored bicep sleeve & accent band.
+            // Substantial armored bicep sleeve & accent band.
             s.tube_curve(UL::Plate, &[
-                (sh.lerp(el, 0.12), 0.105),
-                (sh.lerp(el, 0.48), 0.098),
-                (sh.lerp(el, 0.78), 0.082),
+                (sh.lerp(el, 0.10), 0.130),
+                (sh.lerp(el, 0.46), 0.120),
+                (sh.lerp(el, 0.80), 0.098),
             ], 8, true, true);
-            s.tube(UL::Accent, sh.lerp(el, 0.50), sh.lerp(el, 0.62), 0.102, 0.096);
-            s.ball(UL::Dark, el, 0.078);
+            s.tube(UL::Accent, sh.lerp(el, 0.50), sh.lerp(el, 0.62), 0.124, 0.114);
+            s.ball(UL::Dark, el, 0.090);
             s.smooth(UL::Plate);
         });
         b.abs("arm-l", Some(upper), el, rx(-0.34), |s| {
-            // Sculpted forearm bracer (wider near elbow, tapering to wrist).
+            // Sculpted forearm bracer (muscular near elbow, tapering to wrist).
             s.tube_curve(UL::Plate, &[
-                (el, 0.082),
-                (el.lerp(wr, 0.28), 0.096),
-                (el.lerp(wr, 0.75), 0.076),
-                (wr, 0.064),
+                (el, 0.094),
+                (el.lerp(wr, 0.28), 0.112),
+                (el.lerp(wr, 0.75), 0.086),
+                (wr, 0.072),
             ], 8, true, true);
             // Dorsal forearm fin & accent wrist cuff.
             s.convex(UL::Plate2, &[
@@ -721,12 +726,12 @@ fn eva(kind: UnitKind) -> Rig {
         let knee = v(sx * 0.21, 0.86, 0.06);
         let ankle = v(sx * 0.20, 0.16, -0.02);
         let upper = b.abs("leg-u", Some(pel), hip, rx(-0.08), |s| {
-            // Contoured anatomical thigh.
+            // Contoured athletic thigh.
             s.tube_curve(UL::Plate, &[
-                (hip, 0.118),
-                (hip.lerp(knee, 0.32), 0.128),
-                (hip.lerp(knee, 0.72), 0.102),
-                (knee, 0.084),
+                (hip, 0.130),
+                (hip.lerp(knee, 0.32), 0.144),
+                (hip.lerp(knee, 0.72), 0.112),
+                (knee, 0.090),
             ], 8, true, true);
             // Outer thigh armour strip & accent band.
             s.block(UL::Plate2, hip.lerp(knee, 0.42) + v(sx * 0.10, 0.0, 0.0), v(0.028, 0.22, 0.075));
