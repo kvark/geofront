@@ -105,14 +105,19 @@ enum Shape {
     Warn,
     /// Large facade rubble chunk, sized by distance from the live camera.
     Rubble(usize),
-    /// Bright dust cloud on a damaged facade.
+    /// Expanding screen-door dust on a damaged facade.
     FacadeDust(usize),
 }
 
-const POOLS: usize = 44;
+const POOLS: usize = 51;
 const FACADE_SCALE: [f32; 3] = [1.0, 1.3, 1.6];
-const FACADE_DUST_R: [f32; 3] = [1.15, 1.55, 2.0];
-const FACADE_RUBBLE_R: [f32; 3] = [1.35, 1.7, 2.1];
+/// Bounding radii of the pooled facade-dust meshes, from small to large.
+const FACADE_DUST_R: [f32; 10] = [0.18, 0.25, 0.34, 0.44, 0.56, 0.70, 0.86, 1.04, 1.25, 1.48];
+const FACADE_DUST_MAX: [f32; 3] = [0.86, 1.15, 1.48];
+const FACADE_DUST_SECS: f32 = 1.5;
+/// Bottom of the upper HUD band, in normalized 800-high screen coordinates.
+const DUST_HUD_BOTTOM: f32 = 228.0;
+const FACADE_RUBBLE_R: [f32; 3] = [0.42, 0.55, 0.70];
 
 fn pool_of(s: Shape) -> usize {
     match s {
@@ -138,6 +143,15 @@ fn pool_of(s: Shape) -> usize {
         Shape::Rubble(i) => 38 + i,
         Shape::FacadeDust(i) => 41 + i,
     }
+}
+
+/// Grow a facade puff monotonically with its age, up to the size chosen at spawn.
+fn facade_dust_size(max: usize, k: f32) -> usize {
+    let radius = FACADE_DUST_R[max] * (0.50 + 0.50 * k.clamp(0.0, 1.0));
+    (0..=max)
+        .rev()
+        .find(|&i| FACADE_DUST_R[i] <= radius + 0.0001)
+        .unwrap_or(0)
 }
 
 fn glow(e: [f32; 3]) -> MatSpec {
@@ -353,7 +367,7 @@ fn build_models(engine: &mut blade_engine::Engine) -> Vec<ModelHandle> {
         ] {
             m.sphere(offset * *r, radius * *r, 4, 8, Surf::Lamp, 0.5);
         }
-        add(engine, &format!("fx-facade-dust-{i}"), glow([1.15, 1.08, 0.96]), m);
+        add(engine, &format!("fx-facade-dust-{i}"), glow([1.0, 1.0, 1.0]), m);
     }
     out
 }
@@ -496,6 +510,60 @@ impl DebrisCamera {
         radius / depth / self.half * 400.0
     }
 
+    /// Largest radius around p that stays below the upper HUD band.
+    /// The boundary is a plane through the camera.
+    fn dust_room(&self, p: Vec3) -> f32 {
+        let c = 1.0 - 2.0 * DUST_HUD_BOTTOM / 800.0;
+        let n = self.up - self.fwd * (c * self.half);
+        -(p - self.eye).dot(n) / n.length().max(f32::EPSILON)
+    }
+
+    /// Base, plume height and final puff radius, capped once at spawn.
+    fn dust_plume(&self, at: Vec3, into: Vec3, level: usize) -> (Vec3, f32, f32) {
+        let mut base = at + into * 0.20;
+        let desired = 2.6 * FACADE_SCALE[level];
+        let mut radius = FACADE_DUST_MAX[level];
+        // Lower the cloud when the impact leaves too little room below the HUD.
+        while base.y > 1.2 && self.dust_room(base) < radius * 2.5 {
+            base.y = (base.y - 0.2).max(1.2);
+        }
+        let room = self.dust_room(base).max(0.0);
+        radius = radius.min(room * 0.65);
+        let (mut lo, mut hi) = (0.0, desired);
+        let top_room = radius * 0.75;
+        if self.dust_room(base + Vec3::Y * desired) >= top_room {
+            lo = desired;
+        } else {
+            for _ in 0..12 {
+                let mid = (lo + hi) * 0.5;
+                if self.dust_room(base + Vec3::Y * mid) >= top_room {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+        }
+        (base, lo, radius)
+    }
+
+    /// Whether a dust sphere covers a fighter from this camera.
+    fn dust_covers_fighter(&self, p: Vec3, radius: f32, e: Vec3) -> bool {
+        let depth = (p - self.eye).dot(self.fwd);
+        let body_depth = (e + Vec3::Y * 2.2 - self.eye).dot(self.fwd);
+        // A fighter in front of the dust keeps its silhouette.
+        if depth - radius > body_depth + 1.2 {
+            return false;
+        }
+        let Some((x, y)) = self.screen(p) else { return false; };
+        let (Some((ex, head)), Some((_, feet))) =
+            (self.screen(e + Vec3::Y * 5.0), self.screen(e)) else { return false; };
+        let half_w = self.pixels(e + Vec3::Y * 2.2, 1.35);
+        let dx = ((x - ex).abs() - half_w).max(0.0);
+        let dy = (head.min(feet) - y).max(y - feet.max(head)).max(0.0);
+        let pr = self.pixels(p, radius) * 1.15;
+        dx * dx + dy * dy < pr * pr
+    }
+
     fn level(&self, p: Vec3) -> usize {
         let depth = (p - self.eye).dot(self.fwd) * self.half / (1.1f32 * 0.5).tan();
         if depth < 11.0 { 0 } else if depth < 15.0 { 1 } else { 2 }
@@ -625,28 +693,27 @@ impl Fx {
                 return;
             }
             let level = cam.level(cand);
-            let scale = FACADE_SCALE[level];
-            let radius = FACADE_DUST_R[level];
+            let (base, height, radius) = cam.dust_plume(cand, dir, level);
+            let along = Vec3::new(dir.z, 0.0, -dir.x);
             let mut score = cand.distance(facade) + if keep { 0.0 } else { 3.0 };
-            for h in [0.0, 1.6, 3.2] {
-                let p = cand + Vec3::Y * (0.2 + h * scale);
+            // Prefer a place where a capped plume still has room to show.
+            score += (1.0 - radius / FACADE_DUST_MAX[level]) * 60.0;
+            let spread = [
+                base,
+                base + Vec3::Y * height,
+                base - along * radius * 1.45,
+                base + along * radius * 1.45,
+            ];
+            for p in spread {
                 let Some((x, y)) = cam.screen(p) else {
                     return;
                 };
                 let pr = cam.pixels(p, radius);
-                let left = 20.0 + pr * 1.3;
-                let right = cam.limit - 20.0 - pr * 1.3;
-                let top = 20.0 + pr * 0.45;
+                let left = 20.0 + pr * 1.05;
+                let right = cam.limit - 20.0 - pr * 1.05;
                 let outside = (left - x).max(0.0) + (x - right).max(0.0)
-                    + (top - y).max(0.0) + (y - 620.0).max(0.0);
+                    + (DUST_HUD_BOTTOM + pr - y).max(0.0) + (y - 620.0).max(0.0);
                 score += outside * 0.8;
-                // Keep the plume clear of the MAGI panel and the result card.
-                if x - pr * 0.5 < 285.0 && y - pr * 0.5 < 190.0 {
-                    score += 18.0;
-                }
-                if x + pr * 0.5 > cam.limit - 295.0 && y - pr * 0.5 < 140.0 {
-                    score += 12.0;
-                }
                 for e in evas {
                     let depth = (p - cam.eye).dot(cam.fwd);
                     let body_depth = (*e + Vec3::Y * 2.2 - cam.eye).dot(cam.fwd);
@@ -694,22 +761,23 @@ impl Fx {
     }
 
     /// Debris and a dust plume off a damaged facade, thrown into the street.
-    fn facade_burst(&mut self, at: Vec3, into: Vec3, level: usize) {
+    fn facade_burst(&mut self, at: Vec3, into: Vec3, level: usize, cam: &DebrisCamera, evas: &[Vec3]) {
         let scale = FACADE_SCALE[level];
         // Spread along the wall rather than throwing dust toward the fighters.
         let along = Vec3::new(into.z, 0.0, -into.x);
+        let (base, height, radius) = cam.dust_plume(at, into, level);
         for i in 0..10 {
             self.reserve_facade();
             let r = &mut self.rng;
             let side = if i % 2 == 0 { -1.0 } else { 1.0 };
             let p = Particle {
                 kind: Kind::Chunk,
-                pos: at + into * r.range(0.5, 0.9)
-                    + along * (side * r.range(1.0, 2.0) * scale)
-                    + Vec3::Y * r.range(0.5, 2.0),
-                vel: into * r.range(0.1, 0.35)
-                    + along * (side * r.range(0.35, 1.1) * scale)
-                    + Vec3::Y * r.range(1.8, 3.5),
+                pos: Vec3::new(at.x, base.y, at.z) + into * r.range(0.7, 1.1)
+                    + along * (side * r.range(0.5, 1.6) * scale)
+                    + Vec3::Y * r.range(0.0, 0.4 + height * 0.6),
+                vel: into * r.range(0.1, 0.25)
+                    + along * (side * r.range(0.35, 0.9) * scale)
+                    + Vec3::Y * r.range(0.6, 1.5),
                 rot: Quat::from_rotation_y(r.range(0.0, 6.0)),
                 spin: Vec3::new(r.range(-5.0, 5.0), r.range(-5.0, 5.0), r.range(-5.0, 5.0)),
                 age: 0.0,
@@ -719,22 +787,49 @@ impl Fx {
             };
             self.emit(p);
         }
-        for i in 0..12 {
-            self.reserve_facade();
-            let u = i as f32 / 11.0;
-            let center = at + into * (FACADE_DUST_R[level] * 0.2)
-                + Vec3::Y * (0.1 + u * 3.4 * scale)
-                + along * ((i as f32 * 2.4).sin() * (0.3 + u * 0.45) * scale);
-            let before = self.parts.len();
-            self.puff(center, (0.2 + u * 0.35) * scale, 1.0);
-            if self.parts.len() > before {
-                let p = self.parts.last_mut().unwrap();
-                p.tint = [1.0, 2.0, if i % 3 == 0 { 0.92 } else { 1.0 }];
-                p.size = level;
-                p.vel.x *= 0.15;
-                p.vel.z *= 0.15;
-                p.life = 4.8 + u * 0.8;
+        // (lateral spread, fraction of the plume height)
+        const FAN: [(f32, f32); 12] = [
+            (0.0, 0.25),
+            (-0.55, 0.15), (0.55, 0.20),
+            (-0.25, 0.65), (0.30, 0.70),
+            (-1.05, 0.35), (1.05, 0.40),
+            (0.0, 1.00),
+            (-0.65, 0.85), (0.70, 0.85),
+            (-1.45, 0.10), (1.45, 0.15),
+        ];
+        for (i, (lateral, vertical)) in FAN.into_iter().enumerate() {
+            let start = base + along * (lateral * radius * 0.30) + Vec3::Y * (vertical * height * 0.30);
+            let end = base + along * (lateral * radius * 1.05) + Vec3::Y * (vertical * height);
+            // Fit the entire straight trajectory below the HUD and clear of
+            // the Evas. Puffs grow through pooled meshes up to this limit.
+            let room = cam.dust_room(start).min(cam.dust_room(end));
+            let limit = radius.min(room);
+            let mut chosen = FACADE_DUST_R.iter().rposition(|r| *r <= limit);
+            while let Some(idx) = chosen {
+                let r = FACADE_DUST_R[idx];
+                let clear = [0.0, 0.25, 0.5, 0.75, 1.0].into_iter().all(|t| {
+                    let p = start.lerp(end, t);
+                    evas.iter().all(|e| !cam.dust_covers_fighter(p, r, *e))
+                });
+                if clear {
+                    break;
+                }
+                chosen = idx.checked_sub(1);
             }
+            let Some(idx) = chosen else { continue; };
+            self.reserve_facade();
+            let shade = if i % 3 == 0 { 0.80 } else { 1.0 };
+            self.emit(Particle {
+                kind: Kind::Puff,
+                pos: start,
+                vel: (end - start) / FACADE_DUST_SECS,
+                rot: Quat::IDENTITY,
+                spin: Vec3::ZERO,
+                age: 0.0,
+                life: FACADE_DUST_SECS,
+                size: idx,
+                tint: [shade, 2.0, 0.0],
+            });
         }
         log::info!("FX: building debris at {:.1}s ({:.1}, {:.1}, {:.1}), size {}", self.t, at.x, at.y, at.z, level);
     }
@@ -940,13 +1035,15 @@ impl Fx {
                         }
                     }
                 }
+                Kind::Puff if p.tint[1] > 1.5 => {
+                    // Straight, time-based billow over the path checked at spawn.
+                    p.pos += p.vel * dt;
+                }
                 Kind::Puff => {
                     p.vel *= (-0.35 * dt).exp();
                     p.pos += p.vel * dt;
                     p.rot = (Quat::from_scaled_axis(p.spin * dt) * p.rot).normalize();
-                    if p.tint[1] <= 1.5 {
-                        p.size = if k > 0.86 { 2 } else { ((k * 5.0) as usize).min(3) };
-                    }
+                    p.size = if k > 0.86 { 2 } else { ((k * 5.0) as usize).min(3) };
                 }
                 Kind::Flame => {
                     p.pos += p.vel * dt;
@@ -972,14 +1069,13 @@ impl Fx {
                     let g = 0.55 + 0.5 * p.tint[0] + 0.5 * k;
                     let opacity = 0.62 * (1.0 - k).powf(1.4) * (k * 9.0).min(1.0);
                     if p.tint[1] > 1.5 {
-                        // Building dust: pale and dense enough to read as a plume.
-                        let shade = p.tint[2];
-                        let alpha = if k > 0.72 {
-                            FX_SAT_DITHER + ((1.0 - k) / 0.28).clamp(0.0, 1.0)
-                        } else {
-                            FX_SAT_TAG
-                        };
-                        self.place(engine, Shape::FacadeDust(p.size), p.pos, p.rot, [shade, shade * 0.97, shade * 0.90, alpha]);
+                        // Grey concrete dust, translucent from the first frame
+                        // and thinning out as each puff expands.
+                        let size = facade_dust_size(p.size, k);
+                        let opacity = 0.70 * (1.0 - k);
+                        let shade = p.tint[0];
+                        self.place(engine, Shape::FacadeDust(size), p.pos, p.rot,
+                            [shade, shade, shade, 2.0 + opacity]);
                     } else {
                         self.place(engine, Shape::Puff(p.size), p.pos, p.rot, [g * 1.04, g, g * 0.98, 2.0 + opacity]);
                     }
@@ -1226,7 +1322,7 @@ impl Fx {
             }
             if let Some(cam) = self.camera {
                 let (face, into) = Self::debris_anchor(&cam, pos, &evas[..n_eva]);
-                self.facade_burst(face, into, cam.level(face));
+                self.facade_burst(face, into, cam.level(face), &cam, &evas[..n_eva]);
             }
         }
 
@@ -1366,7 +1462,7 @@ mod tests {
             .chain([Shape::CrossShaft, Shape::CrossEdge])
             .chain([Shape::EvaBeam, Shape::Panel, Shape::Shard, Shape::Warn])
             .chain((0..3).map(Shape::Rubble))
-            .chain((0..3).map(Shape::FacadeDust))
+            .chain((0..FACADE_DUST_R.len()).map(Shape::FacadeDust))
             .collect();
         let idx: Vec<usize> = shapes.iter().map(|&s| pool_of(s)).collect();
         assert_eq!(idx, (0..POOLS).collect::<Vec<_>>());
@@ -1397,6 +1493,71 @@ mod tests {
         assert_eq!(kept, Vec3::new(hidden.x, hidden.y, lo.y + 1.5));
         assert_ne!(at, kept, "the same facade should move with the live camera");
         assert!(left.level(left.eye + left.fwd * 25.0) > left.level(left.eye + left.fwd * 8.0));
+    }
+
+    #[test]
+    fn facade_dust_stays_below_the_hud_and_grows() {
+        let camera = super::super::frame_camera(Vec3::new(3.0, 3.0, 18.0), Vec3::new(3.0, 1.0, 0.0), 1.1, 0.0);
+        let cam = DebrisCamera::new(&camera, 1.6, 0.3);
+        let mut fx = Fx {
+            pools: Vec::new(),
+            parts: Vec::new(),
+            ripples: Vec::new(),
+            fields: Vec::new(),
+            windups: Vec::new(),
+            blasts: Vec::new(),
+            flares: Vec::new(),
+            units: HashMap::new(),
+            burn_sites: Vec::new(),
+            city_seen: 0.0,
+            camera: Some(cam),
+            beacons: Vec::new(),
+            big_beacons: false,
+            rng: Rng::new(1),
+            t: 0.0,
+        };
+        let fighter = Vec3::new(3.0, 0.0, 3.0);
+        for y in [1.0, 2.3, 4.0, 6.0, 12.0] {
+            fx.parts.clear();
+            let at = Vec3::new(3.0, y, 0.5);
+            let (_, height, _) = cam.dust_plume(at, Vec3::Z, 2);
+            assert!((0.0..=2.6 * FACADE_SCALE[2]).contains(&height));
+            fx.facade_burst(at, Vec3::Z, 2, &cam, &[fighter]);
+            let dust: Vec<_> = fx.parts.iter().filter(|p| p.kind == Kind::Puff).collect();
+            assert!(!dust.is_empty());
+            for p in dust {
+                assert_eq!(p.life, 1.5);
+                let mut previous = 0;
+                for i in 0..=10 {
+                    let k = i as f32 / 10.0;
+                    let size = facade_dust_size(p.size, k);
+                    assert!(size >= previous);
+                    previous = size;
+                    let center = p.pos + p.vel * (p.life * k);
+                    let radius = FACADE_DUST_R[size];
+                    assert!(!cam.dust_covers_fighter(center, radius, fighter));
+                    for dir in [cam.up, -cam.up, cam.right, -cam.right, cam.fwd, -cam.fwd] {
+                        let (_, screen_y) = cam.screen(center + dir * radius).unwrap();
+                        assert!(screen_y >= DUST_HUD_BOTTOM - 0.1, "dust at y={y} reaches {screen_y}");
+                    }
+                }
+                assert!(FACADE_DUST_R[facade_dust_size(p.size, 0.0)] < FACADE_DUST_R[p.size]);
+            }
+        }
+        let max = FACADE_DUST_R.len() - 1;
+        let mut previous = facade_dust_size(max, 0.0);
+        assert!(previous < max);
+        for i in 1..=15 {
+            let size = facade_dust_size(max, i as f32 / 15.0);
+            assert!(size >= previous && size <= max);
+            previous = size;
+        }
+        assert_eq!(previous, max);
+
+        let eva = Vec3::new(3.0, 0.0, 5.0);
+        assert!(cam.dust_covers_fighter(Vec3::new(3.0, 2.0, 7.0), 0.8, eva));
+        assert!(!cam.dust_covers_fighter(Vec3::new(3.0, 2.0, 0.5), 0.8, eva));
+        assert!(!cam.dust_covers_fighter(Vec3::new(9.0, 2.0, 7.0), 0.8, eva));
     }
 
     #[test]
