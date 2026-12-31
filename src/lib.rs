@@ -296,6 +296,7 @@ struct Game {
     last_cursor: Option<(f32, f32)>,
     last_redraw: time::Instant,
     started_at: time::Instant,
+    frame_count: u64,
     /// Exit after this many seconds (GEOFRONT_QUIT_AFTER / GEOFRONT_SCREENSHOT).
     quit_after: Option<f32>,
     /// When set, script a battle to victory for lavapipe playtests.
@@ -458,6 +459,7 @@ impl Game {
             last_cursor: None,
             last_redraw: time::Instant::now(),
             started_at: time::Instant::now(),
+            frame_count: 0,
             quit_after,
             autoplay,
             autoplay_wait: 0.0,
@@ -671,8 +673,12 @@ impl Game {
             raw_dt.min(0.05)
         };
         self.last_redraw = now;
+        self.frame_count += 1;
         if let Some(limit) = self.quit_after {
-            if now.duration_since(self.started_at).as_secs_f32() >= limit {
+            let elapsed = now.duration_since(self.started_at).as_secs_f32();
+            if elapsed >= limit {
+                let ms = (elapsed * 1000.0) / self.frame_count.max(1) as f32;
+                info!("Perf ({:?}): {} frames in {:.2}s ({:.1} ms/frame)", self.view_mode, self.frame_count, elapsed, ms);
                 if let Ok(path) = std::env::var("GEOFRONT_SCREENSHOT") {
                     info!("Capture window ready for {path}");
                 }
