@@ -12,6 +12,7 @@ mod phase;
 mod draw;
 mod readout;
 mod feel;
+mod command;
 
 use crate::combat::{CombatFx, Grid, Mission, TurnPhase};
 use crate::render::{cell_to_world, ViewMode};
@@ -190,6 +191,28 @@ impl Magi {
     pub fn set_pointer(&mut self, pointer: Option<Pos2>, limb: LimbKind) {
         self.pointer = pointer;
         self.limb_label = readout::limb_label(limb);
+    }
+
+    /// Copy the result into Base on the frame the result screen appears.
+    pub fn record_result(&self, base: &mut crate::base::Base, mission: &Mission) {
+        if let Some(result) = self.phases.completed_result(mission) {
+            if base.record(mission, result) {
+                log::info!(
+                    "BASE: recorded mission {} (funds {})",
+                    base.missions_completed,
+                    base.funds
+                );
+            }
+        }
+    }
+
+    /// Start the phase display over for a reset mission.
+    pub fn reset_phases(&mut self) {
+        self.phases = phase::Phases::new();
+    }
+
+    pub fn show_command(ctx: &egui::Context, view: ViewMode, base: &crate::base::Base) {
+        command::show(ctx, view, base);
     }
 
     pub fn clear_plan(&mut self) {

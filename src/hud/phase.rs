@@ -148,6 +148,23 @@ impl Phases {
         !self.busy && self.wipe.is_some_and(|(_, _, age)| age > 0.0)
     }
 
+    /// The displayed result, available from the moment the result screen appears.
+    pub fn completed_result(&self, mission: &Mission) -> Option<crate::base::MissionResult> {
+        if !self.result_visible() {
+            return None;
+        }
+        let (won, _) = self.end?;
+        Some(crate::base::MissionResult {
+            won,
+            rank: self.rank(mission, won).0.chars().next().unwrap_or('C'),
+            turns: mission.turn,
+            city_damage: (100.0 - mission.city_hp).clamp(0.0, 100.0),
+            evas_lost: self
+                .evas_at_start
+                .saturating_sub(mission.living_mechs(Team::Player).count()) as u32,
+        })
+    }
+
     /// The result screen is up (or fading in).
     pub fn result_visible(&self) -> bool {
         self.end.is_some_and(|(_, age)| age > RESULT_DELAY)
@@ -252,5 +269,43 @@ impl Phases {
             p.text(Pos2::new(br.max.x + 8.0 * s, br.min.y + 60.0 * s), Align2::LEFT_TOP, "SYNC PEAK", FontId::monospace(9.0 * s), with_alpha(AMBER_DIM, a));
             p.text(Pos2::new(br.max.x + 8.0 * s, br.min.y + 72.0 * s), Align2::LEFT_TOP, format!("{:.1}%", peak * 100.0), FontId::monospace(16.0 * s), with_alpha(CYAN, a));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::Base;
+
+    #[test]
+    fn result_becomes_recordable_when_the_result_screen_appears() {
+        let mut mission = Mission::new_skirmish();
+        let mut phases = Phases::new();
+        let mut base = Base::new();
+        phases.observe(&mission, 0.1, false);
+        assert!(phases.completed_result(&mission).is_none());
+
+        for m in &mut mission.mechs {
+            if m.team == Team::Enemy || m.id == 1 {
+                m.destroyed = true;
+            }
+        }
+        mission.turn = 6;
+        mission.city_hp = 89.0;
+        phases.observe(&mission, 0.1, false);
+        phases.observe(&mission, 5.0, true);
+        assert!(phases.completed_result(&mission).is_none());
+        phases.observe(&mission, RESULT_DELAY, false);
+        assert!(phases.completed_result(&mission).is_none());
+        phases.observe(&mission, 0.01, false);
+        assert!(phases.result_visible());
+        let result = phases.completed_result(&mission).unwrap();
+        assert_eq!(result.turns, 6);
+        assert_eq!(result.city_damage, 11.0);
+        assert_eq!(result.evas_lost, 1);
+        assert_eq!(result.rank, 'B');
+        assert!(result.won);
+        assert!(base.record(&mission, result.clone()));
+        assert!(!base.record(&mission, result));
     }
 }
