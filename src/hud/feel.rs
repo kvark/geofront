@@ -3,7 +3,7 @@
 
 use crate::combat::{Grid, Mission, TurnPhase};
 use crate::render::{cell_to_world, CELL};
-use crate::units::{Facing, Mech, Team, SYNC_CRIT_MULT};
+use crate::units::{Facing, Mech, Team};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 use glam::{IVec2, Quat, Vec3};
 use std::collections::{HashMap, VecDeque};
@@ -100,33 +100,14 @@ pub fn targets_from(mission: &Mission, attacker: &Mech, from: IVec2) -> Vec<u32>
         .collect()
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct StrikePreview {
-    /// Chance the order is carried out and is not absorbed, 0..1.
-    pub hit_chance: f32,
-    pub damage: u32,
-    pub blocked: bool,
-    pub crit: bool,
-    pub crit_chance: f32,
-    pub refused: bool,
-}
-
-fn sync_roll(turn: u32, unit_id: u32) -> f32 {
-    ((turn.wrapping_mul(31) + unit_id.wrapping_mul(13)) % 100) as f32 / 100.0
-}
-
-fn order_roll(turn: u32, unit_id: u32) -> f32 {
-    ((turn.wrapping_mul(17) + unit_id) % 100) as f32 / 100.0
-}
-
-/// Read-only copy of the strike calculation in Mission::apply_action.
+/// Read-only strike preview. Uses the shared combat calculation.
 pub fn preview_strike(
     mission: &Mission,
     attacker_id: u32,
     target_id: u32,
     from: IVec2,
     facing: Facing,
-) -> Option<StrikePreview> {
+) -> Option<crate::combat::StrikeOutcome> {
     let attacker = mission.mech(attacker_id)?;
     let target = mission.mech(target_id)?;
     if attacker.destroyed || target.destroyed || !attacker.can_act() {
@@ -139,54 +120,25 @@ pub fn preview_strike(
     if dist > attacker.attack_range() {
         return None;
     }
-    let look = facing.delta();
-    let toward = IVec2::new(
-        (target.position.x - from.x).signum(),
-        (target.position.y - from.y).signum(),
-    );
-    let flanked = look != toward && dist > 0;
-    let mut dmg = (25.0 * attacker.firepower()).max(5.0);
-    if !flanked {
-        dmg *= 1.15;
+    mission.strike_outcome(attacker_id, target_id, from, facing)
+}
+
+/// Stand and facing used by the attack preview.
+/// A hovered reachable destination, or the unit's own tile, is the planned stand
+/// and uses the facing after that path. Otherwise the current tile and facing.
+pub fn preview_stand(
+    mission: &Mission,
+    unit: &Mech,
+    hover: Option<IVec2>,
+) -> (IVec2, Facing) {
+    let reach = reachable(mission, unit);
+    let hover_goal = hover.filter(|c| reach.contains(c) || *c == unit.position);
+    if let Some(goal) = hover_goal {
+        let path = path_to(mission, unit, goal);
+        (goal, facing_after(&path, unit.facing))
+    } else {
+        (unit.position, unit.facing)
     }
-    let mut crit = false;
-    let mut crit_chance = 0.0;
-    if matches!(attacker.team, Team::Player) {
-        if let Some(pilot) = attacker.pilot_id.and_then(|id| mission.pilot(id)) {
-            dmg *= pilot.sync_damage_mult();
-            crit_chance = pilot.sync_crit_chance();
-            crit = crit_chance > 0.0 && sync_roll(mission.turn, attacker_id) < crit_chance;
-            if crit {
-                dmg *= SYNC_CRIT_MULT;
-            }
-            if target.alien.is_some() && pilot.can_see_core() {
-                dmg *= pilot.core_strike_mult();
-            }
-        }
-    }
-    let mut refused = false;
-    let mut hit_chance = 1.0;
-    if matches!(attacker.team, Team::Player) {
-        if let Some(pilot) = attacker.pilot_id.and_then(|id| mission.pilot(id)) {
-            if pilot.pending_refuse {
-                let chance = pilot.refuse_chance();
-                refused = chance > 0.0 && order_roll(mission.turn, attacker_id) < chance;
-                hit_chance = (1.0 - chance).clamp(0.0, 1.0);
-            }
-        }
-    }
-    let blocked = target.at_field > 0;
-    if blocked || refused {
-        hit_chance = 0.0;
-    }
-    Some(StrikePreview {
-        hit_chance,
-        damage: if blocked || refused { 0 } else { dmg.round() as u32 },
-        blocked,
-        crit: crit && !blocked && !refused,
-        crit_chance,
-        refused,
-    })
 }
 
 /// Ground cell under a screen point, or none if the ray misses the board.
@@ -319,12 +271,11 @@ pub fn draw_field(
     });
 
     let hover_goal = hover.filter(|c| reach.contains(c) || *c == unit.position);
-    let (stand, facing, path) = if let Some(goal) = hover_goal {
-        let path = path_to(mission, unit, goal);
-        let facing = facing_after(&path, unit.facing);
-        (goal, facing, path)
+    let (stand, facing) = preview_stand(mission, unit, hover);
+    let path = if hover_goal.is_some() {
+        path_to(mission, unit, stand)
     } else {
-        (unit.position, unit.facing, vec![unit.position])
+        vec![unit.position]
     };
 
     if path.len() >= 2 {
@@ -421,8 +372,14 @@ pub fn draw_field(
     }
 
     if let Some(tid) = hovered_enemy {
-        if let Some(preview) = preview_strike(mission, unit.id, tid, unit.position, unit.facing) {
+        if let Some(preview) = preview_strike(mission, unit.id, tid, stand, facing) {
             draw_attack_card(p, view, s, project, mission, tid, &preview, feel.limb_label);
+        }
+    } else if hover_goal.is_some() {
+        for tid in &hittable {
+            if let Some(preview) = preview_strike(mission, unit.id, *tid, stand, facing) {
+                draw_attack_card(p, view, s, project, mission, *tid, &preview, feel.limb_label);
+            }
         }
     }
 
@@ -451,7 +408,7 @@ fn draw_attack_card(
     project: &dyn Fn(Vec3) -> Option<Pos2>,
     mission: &Mission,
     target_id: u32,
-    preview: &StrikePreview,
+    preview: &crate::combat::StrikeOutcome,
     limb: &str,
 ) {
     let Some(target) = mission.mech(target_id) else {
@@ -467,7 +424,12 @@ fn draw_attack_card(
     } else {
         format!("HIT {:.0}%", preview.hit_chance * 100.0)
     };
-    let dmg = format!("DMG {}", preview.damage);
+    let shown = if preview.blocked || preview.refused {
+        0
+    } else {
+        preview.damage.round() as u32
+    };
+    let dmg = format!("DMG {shown}");
     let crit = if preview.crit {
         format!("CRIT {:.0}% YES", preview.crit_chance * 100.0)
     } else {
@@ -616,11 +578,18 @@ mod tests {
         if preview.blocked {
             assert_eq!(target.at_field + 1, field_before);
             assert!((target.total_hp().0 - hp_before).abs() < 0.01);
-            assert_eq!(preview.damage, 0);
+            assert_eq!(preview.hit_chance, 0.0);
         } else if !preview.refused {
             let dealt = (hp_before - target.total_hp().0).round() as u32;
-            assert_eq!(dealt, preview.damage);
+            assert_eq!(dealt, preview.damage.round() as u32);
         }
+        let shared = Mission::new_skirmish()
+            .strike_outcome(attacker_id, target_id, from, facing)
+            .expect("shared strike outcome");
+        assert_eq!(shared.blocked, preview.blocked);
+        assert_eq!(shared.damage, preview.damage);
+        assert_eq!(shared.hit_chance, preview.hit_chance);
+        assert_eq!(shared.crit, preview.crit);
     }
 
     #[test]
@@ -633,5 +602,38 @@ mod tests {
             assert!(Grid::manhattan(unit.position, enemy.position) <= unit.attack_range());
         }
         assert!(targets_from(&mission, unit, IVec2::new(-20, -20)).is_empty());
+    }
+
+    #[test]
+    fn attack_preview_uses_hovered_destination_and_facing() {
+        let mission = Mission::new_skirmish();
+        let unit = mission.mech(0).unwrap();
+        let (stand, facing) = preview_stand(&mission, unit, None);
+        assert_eq!(stand, unit.position);
+        assert_eq!(facing, unit.facing);
+
+        let tiles = reachable(&mission, unit);
+        let goal = *tiles.first().expect("opening unit can move");
+        let path = path_to(&mission, unit, goal);
+        let planned_facing = facing_after(&path, unit.facing);
+        let (stand, facing) = preview_stand(&mission, unit, Some(goal));
+        assert_eq!(stand, goal);
+        assert_eq!(facing, planned_facing);
+
+        let enemy = mission
+            .living_mechs(Team::Enemy)
+            .next()
+            .unwrap()
+            .position;
+        let (stand, facing) = preview_stand(&mission, unit, Some(enemy));
+        assert_eq!(stand, unit.position);
+        assert_eq!(facing, unit.facing);
+
+        for id in targets_from(&mission, unit, goal) {
+            let preview = preview_strike(&mission, unit.id, id, goal, planned_facing);
+            let shared = mission.strike_outcome(unit.id, id, goal, planned_facing);
+            assert_eq!(preview, shared);
+            assert!(preview.is_some());
+        }
     }
 }
