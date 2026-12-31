@@ -564,6 +564,14 @@ impl Arena {
         self.fx.face_crosses(fwd);
     }
 
+    pub fn needs_debris_camera(&self, mission: &Mission) -> bool {
+        self.kind == ViewMode::Battle && self.fx.needs_debris_camera(mission)
+    }
+
+    pub fn set_debris_camera(&mut self, cam: &blade_engine::FrameCamera, aspect: f32, hud_frac: f32) {
+        self.fx.set_debris_camera(cam, aspect, hud_frac);
+    }
+
     pub fn camera_punch(&self) -> f32 {
         self.punch_t
     }

@@ -252,13 +252,21 @@ impl Readouts {
         // its base, to the top-left corner, a little smaller.
         let corner = away && pop.stamps.iter().any(|(t, _)| *t == "DESTROYED");
         let s = if corner { s * 0.8 } else { s };
-        let Some(base) = project(pop.world).or(corner.then(|| view.center())) else {
+        let parked = !corner && (pop.clear_field || pop.text == "BLOCKED"
+            || (!pop.stamps.iter().any(|(t, _)| *t == "DESTROYED")
+                && pop.stamps.iter().any(|(t, _)| *t == "AT FIELD BREAK")));
+        let Some(base) = project(pop.world).or((corner || parked).then(|| view.center())) else {
             return;
         };
         let label = if pop.count > 1 { format!("{} x{}", pop.text, pop.count) } else { pop.text.clone() };
         let t = pop.age;
         // Pop (overshoot), then rise and fall under gravity; fade at the end.
-        let scale = 1.0 + 0.9 * (1.0 - t / 0.14).max(0.0) + 0.06 * (t * 30.0).sin() * (1.0 - t / 0.5).max(0.0);
+        // Parked field stamps start at their final size and position.
+        let scale = if parked {
+            1.0
+        } else {
+            1.0 + 0.9 * (1.0 - t / 0.14).max(0.0) + 0.06 * (t * 30.0).sin() * (1.0 - t / 0.5).max(0.0)
+        };
         let rise = 190.0 * t - 330.0 * t * t;
         let fade = (1.0 - (t - 0.8) / (POP_SECS - 0.8)).clamp(0.0, 1.0);
         let size = (if pop.big { 58.0 } else { 46.0 }) * s * scale;
@@ -290,7 +298,7 @@ impl Readouts {
         }
         if corner {
             pos = Pos2::new(view.min.x + half + 18.0 * s, view.min.y + above + 18.0 * s);
-        } else if pop.clear_field {
+        } else if parked {
             // The shatter octagon sits on the target. Park BLOCKED / AT FIELD
             // BREAK at the upper right of the battle view, clear of it.
             pos = Pos2::new(
@@ -306,11 +314,11 @@ impl Readouts {
         }
         // Stamps stack above the number and slam in with a little shake.
         for (i, (txt, c)) in pop.stamps.iter().enumerate() {
-            let k = ease_out((t - 0.05 * i as f32) / 0.12);
+            let k = if parked { 1.0 } else { ease_out((t - 0.05 * i as f32) / 0.12) };
             if k <= 0.0 {
                 continue;
             }
-            let shake = (t * 70.0).sin() * 3.0 * s * (1.0 - t / 0.35).max(0.0);
+            let shake = if parked { 0.0 } else { (t * 70.0).sin() * 3.0 * s * (1.0 - t / 0.35).max(0.0) };
             let sz = stamp_sz(txt) * (1.6 - 0.6 * k);
             let y = pos.y - num_h - i as f32 * 34.0 * s;
             // DESTROYED is the lethal beat: solid red plate, white text, full

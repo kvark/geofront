@@ -335,20 +335,34 @@ impl Magi {
         let pulse = 0.65 + 0.35 * (age * 14.0).sin().abs();
         let col = Color32::from_rgba_unmultiplied(255, 92, 48, (230.0 * pulse) as u8);
         let ink = Color32::from_rgba_unmultiplied(20, 4, 2, (200.0 * pulse) as u8);
-        // Split close-up occupies the top ~58%. Put the marker on that art.
-        let mark = Pos2::new(view.min.x + view.width() * 0.22, view.min.y + view.height() * 0.46);
+        // A steady, high-contrast badge on the split close-up. It stays above
+        // the ANGEL ATTACK title and clears most of the Angel's face.
+        let bright = Color32::from_rgb(255, 164, 38);
+        let font_size = 30.0 * s;
+        let text_w = p.layout_no_wrap("WIND-UP".to_owned(), FontId::proportional(font_size), bright).size().x;
+        let badge_w = text_w + 112.0 * s;
+        let badge = Rect::from_min_size(
+            Pos2::new(
+                (view.max.x - badge_w - 16.0 * s).max(view.min.x + 8.0 * s),
+                view.min.y + view.height() * 0.33,
+            ),
+            Vec2::new(badge_w, 48.0 * s),
+        );
+        p.rect_filled(badge, 4.0 * s, Color32::from_rgb(18, 10, 6));
+        p.rect_stroke(badge, 4.0 * s, st(2.0 * s, bright), egui::StrokeKind::Inside);
         for i in 0..3 {
-            let x = mark.x + i as f32 * 28.0 * s;
-            let tip = Pos2::new(x + 18.0 * s, mark.y);
+            let x = badge.min.x + (12.0 + i as f32 * 24.0) * s;
+            let y = badge.center().y;
             let pts = vec![
-                tip,
-                Pos2::new(x, mark.y - 12.0 * s),
-                Pos2::new(x + 7.0 * s, mark.y),
-                Pos2::new(x, mark.y + 12.0 * s),
+                Pos2::new(x + 16.0 * s, y),
+                Pos2::new(x, y - 11.0 * s),
+                Pos2::new(x + 7.0 * s, y),
+                Pos2::new(x, y + 11.0 * s),
             ];
-            p.add(egui::Shape::convex_polygon(pts, col, st(1.4 * s, ink)));
+            p.add(egui::Shape::convex_polygon(pts, bright, st(1.4 * s, Color32::from_rgb(18, 10, 6))));
         }
-        p.text(Pos2::new(mark.x, mark.y + 18.0 * s), Align2::LEFT_TOP, "WIND-UP", FontId::proportional(16.0 * s), col);
+        condensed(p, Pos2::new(badge.min.x + 94.0 * s, badge.center().y), Align2::LEFT_CENTER,
+            "WIND-UP", font_size, 1.0, 2, bright);
 
         // Live strip under the split: chevrons from the Angel toward the target.
         let (Some(a), Some(t)) = (mission.mech(attacker), mission.mech(target)) else {
