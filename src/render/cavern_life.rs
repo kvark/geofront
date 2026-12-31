@@ -1,9 +1,14 @@
 //! Ambient motion for the Geofront underground: NERV utility vehicles
 //! looping the four lake causeways, and a Coil Eva rising on the south-east
 //! launch shaft. Spawned only in the City — Underground view. Cosmetic
-//! and driven by accumulated frame time, so it does not touch combat.
+//! and driven by its own wall clock, so it does not touch combat.
 
 use std::cell::RefCell;
+
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 
 use glam::{Quat, Vec2, Vec3};
 
@@ -18,10 +23,13 @@ const CENTRE: Vec2 = Vec2::new(4.0, 12.0);
 const CAUSEWAY_IN: f32 = 15.0;
 const CAUSEWAY_OUT: f32 = 43.5;
 const DECK_Y: f32 = 0.65;
+/// Vehicle models are authored at causeway scale, then enlarged so they read
+/// from the overview. Lanes sit farther apart so the wider bodies stay on the deck.
+const VEHICLE_SCALE: f32 = 1.7;
 /// South-east launch shaft, the one in the left foreground of the default view.
 const SHAFT: Vec2 = Vec2::new(4.0 + 28.0, 12.0 - 16.0);
 const EVA_LOW: f32 = 1.7;
-const EVA_HIGH: f32 = 36.0;
+const EVA_HIGH: f32 = 24.5;
 
 const RISE: f32 = 8.0;
 const HOLD: f32 = 2.4;
@@ -66,6 +74,25 @@ fn causeway_s(t: f32, period: f32, phase: f32) -> (f32, f32) {
     (s, theta.sin())
 }
 
+
+/// Camera push-in: ease toward the shaft as the launch starts, stay close
+/// through the rise, the hold and the reset, then ease back during the dock pause.
+fn shot_weight(t: f32) -> f32 {
+    let cycle = RISE + HOLD + RESET + PAUSE;
+    let p = t.rem_euclid(cycle);
+    let into = 1.8;
+    let back = 2.2;
+    if p < into {
+        smooth(p / into)
+    } else if p < RISE + HOLD + RESET {
+        1.0
+    } else if p < RISE + HOLD + RESET + back {
+        1.0 - smooth((p - RISE - HOLD - RESET) / back)
+    } else {
+        0.0
+    }
+}
+
 struct Models {
     truck: ModelHandle,
     transport: ModelHandle,
@@ -102,8 +129,16 @@ fn vehicle(engine: &mut blade_engine::Engine, name: &str, long: f32, paint: [f32
     }
     let mut head = Mesh::default();
     for sx in [-0.32f32, 0.32] {
-        head.cuboid(Vec3::new(sx - 0.1, 0.38, long * 0.55), Vec3::new(sx + 0.1, 0.56, long * 0.55 + 0.08), Surf::Lamp, 0.5);
+        head.cuboid(Vec3::new(sx - 0.16, 0.32, long * 0.55), Vec3::new(sx + 0.16, 0.62, long * 0.55 + 0.14), Surf::Lamp, 0.5);
     }
+    let mut tail = Mesh::default();
+    for sx in [-0.34f32, 0.34] {
+        tail.cuboid(Vec3::new(sx - 0.14, 0.34, -long - 0.12), Vec3::new(sx + 0.14, 0.58, -long), Surf::Lamp, 0.5);
+    }
+    body.scale(VEHICLE_SCALE);
+    dark.scale(VEHICLE_SCALE);
+    head.scale(VEHICLE_SCALE);
+    tail.scale(VEHICLE_SCALE);
     let hull = {
         let mut h = Mesh::default();
         h.append(&body);
@@ -114,7 +149,8 @@ fn vehicle(engine: &mut blade_engine::Engine, name: &str, long: f32, paint: [f32
         geometry(&format!("{name}-paint"), matte(paint), &body),
         geometry(&format!("{name}-dark"), matte([0.08, 0.08, 0.09]), &dark),
         geometry(&format!("{name}-ink"), MatSpec { color: [0.0, 0.0, 0.0, 1.0], metalness: 0.0, roughness: 1.0, emissive: [0.0; 3] }, &hull),
-        geometry(&format!("{name}-head"), lamp([5.5, 4.4, 2.2]), &head),
+        geometry(&format!("{name}-head"), lamp([9.0, 7.6, 4.2]), &head),
+        geometry(&format!("{name}-tail"), lamp([7.5, 0.35, 0.18]), &tail),
     ];
     geos[3..].iter_mut().for_each(mark_unlit);
     engine.create_model(name, geos)
@@ -153,6 +189,9 @@ pub struct CavernLife {
     lamps: Vec<blade_engine::ObjectHandle>,
     eva: UnitRig,
     t: f32,
+    last: Instant,
+    /// World position of the shaft flood that tracks the launching Eva.
+    flood: Vec3,
 }
 
 impl CavernLife {
@@ -169,7 +208,7 @@ impl CavernLife {
         // Two vehicles per causeway, on opposite sides of the deck, staggered.
         for (i, dir) in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y].into_iter().enumerate() {
             let perp = Vec2::new(-dir.y, dir.x);
-            for (k, lane) in [-0.72f32, 0.72].into_iter().enumerate() {
+            for (k, lane) in [-0.95f32, 0.95].into_iter().enumerate() {
                 let model = if (i + k) % 2 == 0 { models.0 } else { models.1 };
                 let handle = engine.add_object_with_model(
                     "ug-vehicle",
@@ -213,14 +252,29 @@ impl CavernLife {
                 blade_engine::DynamicInput::SetPosition,
             ));
         }
-        let eva = UnitRig::spawn_scaled(engine, UnitKind::Coil, "ug-launch-eva", Vec3::new(SHAFT.x, EVA_LOW, SHAFT.y), 0.6, 1.8);
-        eva.tint(engine, [1.25, 1.1, 1.0, 0.85]);
-        let mut life = Self { vehicles, lamps, eva, t: 0.0 };
-        life.tick(engine, 0.0);
+        let eva = UnitRig::spawn_scaled(engine, UnitKind::Coil, "ug-launch-eva", Vec3::new(SHAFT.x - 0.85, EVA_LOW, SHAFT.y - 0.55), 0.6, 2.3);
+        let mut life = Self {
+            vehicles,
+            lamps,
+            eva,
+            t: 0.0,
+            last: Instant::now(),
+            flood: Vec3::new(SHAFT.x, EVA_LOW + 2.0, SHAFT.y),
+        };
+        life.advance(engine, 0.0);
         life
     }
 
-    pub fn tick(&mut self, engine: &mut blade_engine::Engine, dt: f32) {
+    /// Wall-clock seconds since the previous tick, capped so a hitch or a
+    /// background tab cannot skip the cycle. Independent of the gameplay dt clamp.
+    pub fn tick(&mut self, engine: &mut blade_engine::Engine) {
+        let now = Instant::now();
+        let dt = (now - self.last).as_secs_f32().clamp(0.0, 0.25);
+        self.last = now;
+        self.advance(engine, dt);
+    }
+
+    fn advance(&mut self, engine: &mut blade_engine::Engine, dt: f32) {
         self.t += dt;
         for v in &self.vehicles {
             let (s, deriv) = causeway_s(self.t, v.period, v.phase);
@@ -233,7 +287,10 @@ impl CavernLife {
 
         let launch = launch_at(self.t);
         let y = EVA_LOW + (EVA_HIGH - EVA_LOW) * launch.height;
-        self.eva.update(engine, Vec3::new(SHAFT.x, y, SHAFT.y), 0.6, &Anim::default());
+        self.eva.update(engine, Vec3::new(SHAFT.x - 0.85, y, SHAFT.y - 0.55), 0.6, &Anim::default());
+        // Flood sits on the camera side of the shaft and rides with the Eva,
+        // so the purple plates and lime accents stay lit through the rise.
+        self.flood = Vec3::new(SHAFT.x - 3.4, y + 2.4, SHAFT.y - 2.6);
 
         let blink = (self.t * 3.2).sin() > 0.0;
         for (i, &h) in self.lamps.iter().enumerate() {
@@ -252,6 +309,16 @@ impl CavernLife {
             };
             engine.set_color_tint(h, tint);
         }
+    }
+
+    /// Warm flood tracking the Eva, for the underground light set.
+    pub fn flood(&self) -> Vec3 {
+        self.flood
+    }
+
+    /// 0 at the overview, 1 when the launch shot is fully pushed in.
+    pub fn shot_weight(&self) -> f32 {
+        shot_weight(self.t)
     }
 
     pub fn clear(&mut self, engine: &mut blade_engine::Engine) {
@@ -307,5 +374,17 @@ mod tests {
         assert!(d_mid > 0.5);
         let (_, d_back) = causeway_s(period * 0.75, period, 0.0);
         assert!(d_back < -0.5);
+    }
+
+    #[test]
+    fn launch_shot_pushes_in_and_returns() {
+        assert_eq!(shot_weight(0.0), 0.0);
+        assert!(shot_weight(0.9) > 0.3 && shot_weight(0.9) < 0.7);
+        assert_eq!(shot_weight(RISE * 0.5), 1.0);
+        assert_eq!(shot_weight(RISE + HOLD * 0.5), 1.0);
+        assert_eq!(shot_weight(RISE + HOLD + RESET * 0.5), 1.0);
+        let pause = RISE + HOLD + RESET;
+        assert!(shot_weight(pause + 1.1) > 0.2 && shot_weight(pause + 1.1) < 0.8);
+        assert_eq!(shot_weight(pause + PAUSE - 0.05), 0.0);
     }
 }

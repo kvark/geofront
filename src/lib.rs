@@ -659,6 +659,17 @@ impl Game {
         Ok(ControlFlow::Poll)
     }
 
+    /// Default underground camera, or the launch push-in while the fly camera
+    /// is still parked on that overview.
+    fn launch_or_fly(&self) -> blade_engine::FrameCamera {
+        if self.view_mode == render::ViewMode::CityUnderground && self.fly.at_underground_rest() {
+            if let Some(cam) = self.arena.launch_camera() {
+                return cam;
+            }
+        }
+        self.fly.camera()
+    }
+
     /// Returns true when a timed capture/quit should end the process.
     fn on_draw(&mut self) -> bool {
         let now = time::Instant::now();
@@ -788,7 +799,7 @@ impl Game {
         // Before the HUD paints, so the first cross frame has the kill camera
         // and its Eva chevrons.
         let hud_camera = if self.fly.piloted || self.view_mode != render::ViewMode::Battle {
-            self.fly.camera()
+            self.launch_or_fly()
         } else {
             self.cam_smoother.clone().step(
                 &self.mission,
@@ -860,7 +871,7 @@ impl Game {
             .tessellate(egui_output.shapes, egui_output.pixels_per_point);
 
         let camera = if self.fly.piloted || self.view_mode != render::ViewMode::Battle {
-            self.fly.camera()
+            self.launch_or_fly()
         } else {
             self.cam_smoother.step(
                 &self.mission,

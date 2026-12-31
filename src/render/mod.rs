@@ -601,6 +601,12 @@ impl Arena {
                 ] {
                     push(&mut lights, pos, [1.0, 0.64, 0.28], 750.0, 42.0);
                 }
+                // Warm flood riding with the launching Eva, on the camera side
+                // of the south-east shaft, so the body reads instead of the rim.
+                if let Some(life) = self.life.as_ref() {
+                    let p = life.flood();
+                    push(&mut lights, [p.x, p.y, p.z], [1.0, 0.88, 0.72], 900.0, 16.0);
+                }
             }
             ViewMode::CitySurface | ViewMode::Battle => {
                 // Warm sodium + cool neon accents. Budget: 2 sodium + 1 neon
@@ -777,7 +783,7 @@ impl Arena {
             t.tick(engine, dt, &blockers, &hot);
         }
         if let Some(life) = self.life.as_mut() {
-            life.tick(engine, dt);
+            life.tick(engine);
         }
         if self.kind != ViewMode::Battle {
             return;
@@ -2160,6 +2166,9 @@ pub fn combat_rig(
 /// Geofront overview: low enough to see the ceiling-hung towers.
 const UG_EYE: Vec3 = Vec3::new(-42.0, 17.5, -36.0);
 const UG_FOCUS: Vec3 = Vec3::new(4.0, 14.5, 12.0);
+/// Launch shot: closer to the south-east shaft, still looking across the lake.
+const UG_SHOT_EYE: Vec3 = Vec3::new(2.0, 15.0, -22.0);
+const UG_SHOT_FOCUS: Vec3 = Vec3::new(30.0, 18.0, -2.0);
 
 /// Elevated city overview cameras — also used to seed FlyCam.
 pub fn city_camera(mode: ViewMode) -> blade_engine::FrameCamera {
@@ -2320,6 +2329,31 @@ impl FlyCam {
 
     pub fn camera(&self) -> blade_engine::FrameCamera {
         frame_camera(self.pos, self.pos + self.look_dir(), 0.85, 0.0)
+    }
+
+    /// True while the underground fly camera is still the default overview.
+    /// A look, move, or GEOFRONT_CAM override leaves this pose, and the
+    /// launch push-in then stays out of the way.
+    pub fn at_underground_rest(&self) -> bool {
+        let seed = Self::from_eye_focus(UG_EYE, UG_FOCUS);
+        self.pos.distance_squared(seed.pos) < 1e-4
+            && (self.yaw - seed.yaw).abs() < 1e-3
+            && (self.pitch - seed.pitch).abs() < 1e-3
+    }
+}
+
+impl Arena {
+    /// Underground launch shot, blended from the overview. `None` outside
+    /// that view, and `None` once the weight is back at rest.
+    pub fn launch_camera(&self) -> Option<blade_engine::FrameCamera> {
+        let life = self.life.as_ref()?;
+        let w = life.shot_weight();
+        if w <= 0.001 {
+            return None;
+        }
+        let eye = UG_EYE.lerp(UG_SHOT_EYE, w);
+        let focus = UG_FOCUS.lerp(UG_SHOT_FOCUS, w);
+        Some(frame_camera(eye, focus, 0.85, 0.0))
     }
 }
 
