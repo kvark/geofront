@@ -1048,7 +1048,7 @@ mod tests {
         assert_eq!(v[0].line, "RANGE 3/4");
         assert_eq!(v[0].ok, Some(true));
         assert_eq!(v[2].ok, Some(false));
-        assert!(v[2].line.starts_with("AT FIELD"));
+        assert_eq!(v[2].line, "AT 2/2 · NEUTRALIZE");
 
         // Without an AT Field, MAGI damage matches the shared strike outcome.
         mission.mech_mut(11).unwrap().at_field = 0;
@@ -1099,4 +1099,33 @@ mod tests {
             assert!(!rect.intersects(footprint));
         }
     }
+
+    #[test]
+    fn casper_asks_to_neutralize_a_blocking_at_field() {
+        let mut mission = Mission::new_skirmish();
+        let plan = PlannedMove::default();
+        let outcome = {
+            let unit = mission.mech(0).unwrap();
+            mission.strike_outcome(0, 11, unit.position, unit.facing).unwrap()
+        };
+        assert!(outcome.blocked);
+        assert_eq!(outcome.hit_chance, 0.0);
+
+        let v = super::super::votes(&mission, 0, 11, LimbKind::Torso, &plan);
+        assert_eq!(v[2].name, "CASPER");
+        assert_eq!(v[2].ok, Some(false));
+        assert_eq!(v[2].line, "AT 2/2 · NEUTRALIZE");
+
+        mission.mech_mut(11).unwrap().at_field = 1;
+        let v = super::super::votes(&mission, 0, 11, LimbKind::Torso, &plan);
+        assert_eq!(v[2].ok, Some(false));
+        assert_eq!(v[2].line, "AT 1/2 · NEUTRALIZE");
+
+        mission.mech_mut(11).unwrap().at_field = 0;
+        let v = super::super::votes(&mission, 0, 11, LimbKind::Torso, &plan);
+        assert_eq!(v[2].ok, Some(true));
+        assert!(v[2].line.starts_with("DMG "));
+        assert_eq!(v.iter().filter(|vote| vote.ok == Some(true)).count(), 2);
+    }
+
 }
