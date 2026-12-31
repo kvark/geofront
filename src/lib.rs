@@ -1148,6 +1148,7 @@ impl Game {
             }
             ui::HudAction::Reset => {
                 self.mission = Mission::new_skirmish();
+                self.magi.clear_plan();
                 self.selected_player = 0;
                 self.selected_enemy = 10;
                 self.selected_limb = LimbKind::Torso;

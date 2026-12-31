@@ -123,20 +123,156 @@ pub fn preview_strike(
     mission.strike_outcome(attacker_id, target_id, from, facing)
 }
 
-/// Stand and facing used by the attack preview.
-/// A hovered reachable destination, or the unit's own tile, is the planned stand
-/// and uses the facing after that path. Otherwise the current tile and facing.
-pub fn preview_stand(
-    mission: &Mission,
-    unit: &Mech,
-    hover: Option<IVec2>,
-) -> (IVec2, Facing) {
-    let reach = reachable(mission, unit);
-    let hover_goal = hover.filter(|c| reach.contains(c) || *c == unit.position);
-    if let Some(goal) = hover_goal {
-        let path = path_to(mission, unit, goal);
-        (goal, facing_after(&path, unit.facing))
-    } else {
+/// How long the pointer may cross or rest on other tiles before the plan clears.
+/// A short grace period lets the pointer travel from a destination to an Angel
+/// across unreachable ground.
+const TRANSIT_GRACE_SECS: f32 = 0.75;
+
+#[derive(Clone, Debug)]
+struct Plan {
+    unit: u32,
+    destination: IVec2,
+    origin: IVec2,
+    facing: Facing,
+    move_left: i32,
+    turn: u32,
+    phase: TurnPhase,
+}
+
+/// Display-only planned destination shared by the MAGI panel and field preview.
+///
+/// Rule: hovering a reachable destination records it for the selected unit and
+/// replaces any earlier plan. Hovering a living Angel keeps the plan. The plan
+/// is cleared immediately when the selected unit changes, moves, turns, or
+/// finishes acting; when the turn or phase changes; when the unit can no longer
+/// reach the destination; and when the pointer hovers the selected unit itself.
+/// Hovering any other non-reachable, non-target tile clears it after 0.75 s.
+/// The pointer leaving the board (side panel or outside the window) keeps it.
+#[derive(Default, Debug)]
+pub struct PlannedMove {
+    plan: Option<Plan>,
+    away: f32,
+    last_pointer: Option<Pos2>,
+    wait_for_motion: bool,
+}
+
+pub enum PlanHover {
+    /// The pointer is not over the battlefield, so it does not change the plan.
+    Ignore,
+    Tile(Option<IVec2>),
+}
+
+impl PlannedMove {
+    pub fn clear(&mut self) {
+        self.plan = None;
+        self.away = 0.0;
+        self.wait_for_motion = true;
+    }
+
+    fn invalidate(&mut self, mission: &Mission, selected: u32) {
+        let Some(plan) = &self.plan else { return };
+        let valid = mission.mech(selected).is_some_and(|u| {
+            u.id == plan.unit
+                && !u.destroyed
+                && u.can_act()
+                && u.team == Team::Player
+                && u.position == plan.origin
+                && u.facing == plan.facing
+                && u.move_left == plan.move_left
+                && mission.phase == TurnPhase::Player
+                && mission.phase == plan.phase
+                && mission.turn == plan.turn
+                && !mission.is_won()
+                && !mission.is_lost()
+                && !path_to(mission, u, plan.destination).is_empty()
+        });
+        if !valid {
+            self.clear();
+        }
+    }
+
+    pub fn update(
+        &mut self,
+        mission: &Mission,
+        selected: u32,
+        pointer: Option<Pos2>,
+        hover: PlanHover,
+        dt: f32,
+    ) {
+        let was_invalidating = self.plan.is_some();
+        self.invalidate(mission, selected);
+        let invalidated = was_invalidating && self.plan.is_none();
+        let moved = pointer != self.last_pointer;
+        self.last_pointer = pointer;
+        if invalidated {
+            return;
+        }
+        if moved {
+            self.wait_for_motion = false;
+        }
+
+        let PlanHover::Tile(tile) = hover else { return };
+        let Some(unit) = mission
+            .mech(selected)
+            .filter(|u| !u.destroyed && u.team == Team::Player && u.can_act())
+        else {
+            return;
+        };
+        if mission.phase != TurnPhase::Player || mission.is_won() || mission.is_lost() {
+            return;
+        }
+
+        if let Some(cell) = tile {
+            if mission
+                .living_mechs(Team::Enemy)
+                .any(|e| e.position == cell)
+            {
+                self.away = 0.0;
+                return;
+            }
+            if cell == unit.position {
+                self.plan = None;
+                self.away = 0.0;
+                return;
+            }
+            if !path_to(mission, unit, cell).is_empty() {
+                if self.wait_for_motion {
+                    return;
+                }
+                self.plan = Some(Plan {
+                    unit: selected,
+                    destination: cell,
+                    origin: unit.position,
+                    facing: unit.facing,
+                    move_left: unit.move_left,
+                    turn: mission.turn,
+                    phase: mission.phase,
+                });
+                self.away = 0.0;
+                return;
+            }
+        }
+
+        if self.plan.is_some() {
+            self.away += dt.max(0.0);
+            if self.away >= TRANSIT_GRACE_SECS {
+                self.plan = None;
+                self.away = 0.0;
+            }
+        }
+    }
+
+    pub fn destination(&self) -> Option<IVec2> {
+        self.plan.as_ref().map(|p| p.destination)
+    }
+
+    pub fn stand(&self, mission: &Mission, unit: &Mech) -> (IVec2, Facing) {
+        if let Some(plan) = self.plan.as_ref().filter(|p| p.unit == unit.id) {
+            let path = path_to(mission, unit, plan.destination);
+            if path.len() >= 2 {
+                return (plan.destination, facing_after(&path, unit.facing));
+            }
+        }
         (unit.position, unit.facing)
     }
 }
@@ -228,6 +364,7 @@ pub struct FeelView<'a> {
     pub mission: &'a Mission,
     pub selected: u32,
     pub hover: Option<IVec2>,
+    pub plan: &'a PlannedMove,
     pub limb_label: &'a str,
 }
 
@@ -270,8 +407,12 @@ pub fn draw_field(
             .map(|e| e.id)
     });
 
-    let hover_goal = hover.filter(|c| reach.contains(c) || *c == unit.position);
-    let (stand, facing) = preview_stand(mission, unit, hover);
+    let hover_goal = feel
+        .plan
+        .destination()
+        .filter(|c| reach.contains(c))
+        .or_else(|| hover.filter(|c| *c == unit.position));
+    let (stand, facing) = feel.plan.stand(mission, unit);
     let path = if hover_goal.is_some() {
         path_to(mission, unit, stand)
     } else {
@@ -319,6 +460,27 @@ pub fn draw_field(
                     Color32::from_rgb(255, 236, 150),
                     Stroke::NONE,
                 ));
+            }
+        }
+        if feel.plan.destination().is_some() {
+            if let Some(at) = project(cell_to_world(stand) + Vec3::Y * 0.1) {
+                let label = format!("PLANNED {}", facing.label());
+                let galley = p.layout_no_wrap(
+                    label,
+                    FontId::monospace(11.0 * s),
+                    Color32::from_rgb(255, 220, 130),
+                );
+                let rect = Rect::from_center_size(
+                    at + Vec2::new(0.0, 26.0 * s),
+                    galley.size() + Vec2::new(10.0, 4.0) * s,
+                );
+                p.rect_filled(rect, 3.0 * s, Color32::from_rgba_unmultiplied(20, 12, 4, 225));
+                p.rect_stroke(rect, 3.0 * s, Stroke::new(1.2_f32, AMBER), egui::StrokeKind::Inside);
+                p.galley(
+                    rect.center() - galley.size() * 0.5,
+                    galley,
+                    Color32::from_rgb(255, 220, 130),
+                );
             }
         }
     }
@@ -375,7 +537,7 @@ pub fn draw_field(
         if let Some(preview) = preview_strike(mission, unit.id, tid, stand, facing) {
             draw_attack_card(p, view, s, project, mission, tid, &preview, feel.limb_label);
         }
-    } else if hover_goal.is_some() {
+    } else if hover_goal.is_some() && hover == hover_goal {
         for tid in &hittable {
             if let Some(preview) = preview_strike(mission, unit.id, *tid, stand, facing) {
                 draw_attack_card(p, view, s, project, mission, *tid, &preview, feel.limb_label);
@@ -604,36 +766,146 @@ mod tests {
         assert!(targets_from(&mission, unit, IVec2::new(-20, -20)).is_empty());
     }
 
+
+    fn hover_tile(plan: &mut PlannedMove, mission: &Mission, selected: u32, cell: IVec2) {
+        // A distinct pointer position represents moving onto the tile.
+        let pointer = Pos2::new(cell.x as f32 * 10.0 + 1.0, cell.y as f32 * 10.0 + 1.0);
+        plan.update(mission, selected, Some(pointer), PlanHover::Tile(Some(cell)), 0.1);
+    }
+
     #[test]
-    fn attack_preview_uses_hovered_destination_and_facing() {
+    fn magi_and_card_use_remembered_destination_while_hovering_enemy() {
         let mission = Mission::new_skirmish();
         let unit = mission.mech(0).unwrap();
-        let (stand, facing) = preview_stand(&mission, unit, None);
-        assert_eq!(stand, unit.position);
-        assert_eq!(facing, unit.facing);
+        let goal = IVec2::new(4, 3);
+        assert!(reachable(&mission, unit).contains(&goal));
+        let enemy = mission.mech(10).unwrap().position;
+        let mut plan = PlannedMove::default();
+        hover_tile(&mut plan, &mission, 0, goal);
+        hover_tile(&mut plan, &mission, 0, enemy);
+        assert_eq!(plan.destination(), Some(goal));
 
-        let tiles = reachable(&mission, unit);
-        let goal = *tiles.first().expect("opening unit can move");
-        let path = path_to(&mission, unit, goal);
-        let planned_facing = facing_after(&path, unit.facing);
-        let (stand, facing) = preview_stand(&mission, unit, Some(goal));
-        assert_eq!(stand, goal);
-        assert_eq!(facing, planned_facing);
+        let (from, facing) = plan.stand(&mission, unit);
+        assert_eq!((from, facing), (goal, Facing::East));
+        let card = preview_strike(&mission, 0, 10, from, facing).unwrap();
+        let shared = mission.strike_outcome(0, 10, goal, Facing::East).unwrap();
+        assert_eq!(card, shared);
+        let v = super::super::votes(&mission, 0, 10, LimbKind::Torso, &plan);
+        assert_eq!(v[0].line, "RANGE 1/4");
+        assert_eq!(v[0].ok, Some(true));
+        assert_eq!(v[2].line, format!("DMG {} · TORSO", card.damage.round() as u32));
 
-        let enemy = mission
-            .living_mechs(Team::Enemy)
-            .next()
-            .unwrap()
-            .position;
-        let (stand, facing) = preview_stand(&mission, unit, Some(enemy));
-        assert_eq!(stand, unit.position);
-        assert_eq!(facing, unit.facing);
+        // A different facing changes the damage shown by both displays.
+        let south = IVec2::new(3, 2);
+        assert!(reachable(&mission, unit).contains(&south));
+        hover_tile(&mut plan, &mission, 0, south);
+        let path = path_to(&mission, unit, south);
+        let south_facing = facing_after(&path, unit.facing);
+        hover_tile(&mut plan, &mission, 0, enemy);
+        let (from, facing) = plan.stand(&mission, unit);
+        assert_eq!((from, facing), (south, south_facing));
+        let card = preview_strike(&mission, 0, 10, from, facing).unwrap();
+        assert!(card != mission.strike_outcome(0, 10, unit.position, unit.facing).unwrap());
+        let v = super::super::votes(&mission, 0, 10, LimbKind::Torso, &plan);
+        assert_eq!(v[0].line, "RANGE 3/4");
+        assert_eq!(v[2].line, format!("DMG {} · TORSO", card.damage.round() as u32));
 
-        for id in targets_from(&mission, unit, goal) {
-            let preview = preview_strike(&mission, unit.id, id, goal, planned_facing);
-            let shared = mission.strike_outcome(unit.id, id, goal, planned_facing);
-            assert_eq!(preview, shared);
-            assert!(preview.is_some());
-        }
+        // Mass is out of range from the current tile and in range from (3, 4).
+        let current = PlannedMove::default();
+        let v = super::super::votes(&mission, 0, 11, LimbKind::Torso, &current);
+        assert_eq!(v[0].line, "RANGE 5/4");
+        assert_eq!(v[0].ok, Some(false));
+        hover_tile(&mut plan, &mission, 0, IVec2::new(3, 4));
+        hover_tile(&mut plan, &mission, 0, mission.mech(11).unwrap().position);
+        let (from, facing) = plan.stand(&mission, unit);
+        assert_eq!(from, IVec2::new(3, 4));
+        let card = preview_strike(&mission, 0, 11, from, facing).unwrap();
+        assert_eq!(Some(card), mission.strike_outcome(0, 11, from, facing));
+        let v = super::super::votes(&mission, 0, 11, LimbKind::Torso, &plan);
+        assert_eq!(v[0].line, "RANGE 3/4");
+        assert_eq!(v[0].ok, Some(true));
+    }
+
+    #[test]
+    fn magi_and_card_fall_back_to_current_tile_without_a_plan() {
+        let mission = Mission::new_skirmish();
+        let mut plan = PlannedMove::default();
+        let unit = mission.mech(0).unwrap();
+        hover_tile(&mut plan, &mission, 0, IVec2::new(5, 3));
+        assert_eq!(plan.destination(), None);
+
+        hover_tile(&mut plan, &mission, 0, IVec2::new(3, 2));
+        hover_tile(&mut plan, &mission, 0, unit.position);
+        assert_eq!(plan.destination(), None);
+        hover_tile(&mut plan, &mission, 0, IVec2::new(5, 3));
+
+        let (from, facing) = plan.stand(&mission, unit);
+        assert_eq!((from, facing), (unit.position, unit.facing));
+        let card = preview_strike(&mission, 0, 10, from, facing).unwrap();
+        let v = super::super::votes(&mission, 0, 10, LimbKind::Torso, &plan);
+        assert_eq!(v[0].line, "RANGE 3/4");
+        assert_eq!(v[2].line, format!("DMG {} · TORSO", card.damage.round() as u32));
+    }
+
+    #[test]
+    fn planned_destination_clears_on_context_changes() {
+        let base = Mission::new_skirmish();
+        let goal = IVec2::new(4, 3);
+        let enemy = IVec2::new(5, 3);
+        let planned = |m: &Mission| {
+            let mut p = PlannedMove::default();
+            hover_tile(&mut p, m, 0, goal);
+            assert_eq!(p.destination(), Some(goal));
+            p
+        };
+
+        let mut p = planned(&base);
+        hover_tile(&mut p, &base, 1, enemy);
+        assert_eq!(p.destination(), None);
+
+        let mut moved = Mission::new_skirmish();
+        let mut p = planned(&moved);
+        moved.apply_action(Action::Move { unit_id: 0, to: IVec2::new(3, 3) }).unwrap();
+        hover_tile(&mut p, &moved, 0, enemy);
+        assert_eq!(p.destination(), None);
+
+        let mut m = Mission::new_skirmish();
+        let mut p = planned(&m);
+        m.phase = TurnPhase::Enemy;
+        hover_tile(&mut p, &m, 0, enemy);
+        assert_eq!(p.destination(), None);
+
+        let mut m = Mission::new_skirmish();
+        let mut p = planned(&m);
+        m.turn += 1;
+        hover_tile(&mut p, &m, 0, enemy);
+        assert_eq!(p.destination(), None);
+
+        // Crossing another tile briefly keeps the plan; resting there clears it.
+        let mut p = planned(&base);
+        let other = IVec2::new(7, 7);
+        hover_tile(&mut p, &base, 0, other);
+        assert_eq!(p.destination(), Some(goal));
+        hover_tile(&mut p, &base, 0, enemy);
+        assert_eq!(p.destination(), Some(goal));
+        let pointer = Pos2::new(200.0, 200.0);
+        p.update(&base, 0, Some(pointer), PlanHover::Tile(Some(other)), 0.8);
+        assert_eq!(p.destination(), None);
+    }
+
+    #[test]
+    fn cleared_plan_waits_for_pointer_motion() {
+        let mut mission = Mission::new_skirmish();
+        let mut p = PlannedMove::default();
+        let goal = IVec2::new(4, 3);
+        hover_tile(&mut p, &mission, 0, goal);
+        mission.turn += 1;
+        let pointer = p.last_pointer;
+        p.update(&mission, 0, pointer, PlanHover::Tile(Some(goal)), 0.1);
+        p.update(&mission, 0, pointer, PlanHover::Tile(Some(goal)), 0.1);
+        assert_eq!(p.destination(), None);
+        let moved = Some(Pos2::new(300.0, 300.0));
+        p.update(&mission, 0, moved, PlanHover::Tile(Some(goal)), 0.1);
+        assert_eq!(p.destination(), Some(goal));
     }
 }
