@@ -39,11 +39,14 @@ pub enum Layer {
     Pyramid,
     ShaftGlow,
     Soot,
+    SootMid,
     Sheet,
     Pipe,
+    Ember,
+    Smoke,
 }
 
-pub const LAYERS: [Layer; 22] = [
+pub const LAYERS: [Layer; 25] = [
     Layer::ConcreteWarm,
     Layer::ConcreteCool,
     Layer::ConcreteDark,
@@ -64,8 +67,11 @@ pub const LAYERS: [Layer; 22] = [
     Layer::Pyramid,
     Layer::ShaftGlow,
     Layer::Soot,
+    Layer::SootMid,
     Layer::Sheet,
     Layer::Pipe,
+    Layer::Ember,
+    Layer::Smoke,
 ];
 
 pub struct MatSpec {
@@ -98,8 +104,11 @@ impl Layer {
             Layer::Pyramid => "pyramid",
             Layer::ShaftGlow => "shaft-glow",
             Layer::Soot => "soot",
+            Layer::SootMid => "soot-mid",
             Layer::Sheet => "sheet",
             Layer::Pipe => "pipe",
+            Layer::Ember => "ember",
+            Layer::Smoke => "smoke",
         }
     }
 
@@ -134,9 +143,14 @@ impl Layer {
             Layer::Pyramid => m([0.22, 0.25, 0.31], 0.22, 0.56, [0.02, 0.02, 0.03]),
             Layer::ShaftGlow => m([1.0, 0.94, 0.78], 0.0, 1.0, [2.8, 2.35, 1.55]),
             // Mission scars: soot decals and repair sheeting.
-            Layer::Soot => m([0.025, 0.018, 0.016], 0.0, 1.0, [0.0; 3]),
-            Layer::Sheet => m([0.62, 0.78, 0.82], 0.0, 0.75, [0.08, 0.14, 0.16]),
+            Layer::Soot => m([0.018, 0.017, 0.018], 0.0, 1.0, [0.0; 3]),
+            Layer::SootMid => m([0.055, 0.052, 0.052], 0.0, 1.0, [0.0; 3]),
+            // Safety-orange repair sheeting, matte.
+            Layer::Sheet => m([0.96, 0.38, 0.05], 0.0, 0.92, [0.04, 0.01, 0.0]),
             Layer::Pipe => m([0.10, 0.10, 0.11], 0.25, 0.6, [0.0; 3]),
+            Layer::Ember => m([1.0, 0.48, 0.10], 0.0, 0.5, [5.5, 1.6, 0.18]),
+            // Thin smoke plume above scorched and collapsed blocks.
+            Layer::Smoke => m([0.55, 0.53, 0.54], 0.0, 1.0, [0.12, 0.11, 0.12]),
         }
     }
 
