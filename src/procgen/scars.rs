@@ -657,7 +657,7 @@ fn ember_and_smoke(set: &mut LayerSet, b: Block, y: f32, rng: &mut Rng) {
     let mut py = y + 0.8;
     for k in 0..6 {
         let r = rng.range(0.18, 0.25) + 0.065 * k as f32;
-        smoke.sphere(Vec3::new(px, py, pz), r, 6, 12, Surf::Plain, 0.3);
+        smoke.sphere(Vec3::new(px, py, pz), r, 4, 8, Surf::Plain, 0.3);
         px -= 0.28 + 0.04 * k as f32;
         pz -= 0.12;
         py += 0.65 + r * 0.8;
