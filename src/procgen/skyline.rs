@@ -144,7 +144,7 @@ impl Layer {
             Layer::ShaftGlow => m([1.0, 0.94, 0.78], 0.0, 1.0, [2.8, 2.35, 1.55]),
             // Mission scars: soot decals and repair sheeting.
             Layer::Soot => m([0.018, 0.017, 0.018], 0.0, 1.0, [0.0; 3]),
-            Layer::SootMid => m([0.055, 0.052, 0.052], 0.0, 1.0, [0.0; 3]),
+            Layer::SootMid => m([0.22, 0.20, 0.20], 0.0, 1.0, [0.0; 3]),
             // Safety-orange repair sheeting, matte.
             Layer::Sheet => m([0.96, 0.38, 0.05], 0.0, 0.92, [0.04, 0.01, 0.0]),
             Layer::Pipe => m([0.10, 0.10, 0.11], 0.25, 0.6, [0.0; 3]),
@@ -228,8 +228,6 @@ pub struct Block {
     pub x1: f32,
     pub z1: f32,
     pub height: f32,
-    /// Distance in cells from the fight grid. 1 is the nearest ring.
-    pub ring: i32,
 }
 
 impl Block {
@@ -644,7 +642,6 @@ fn hero_ring(set: &mut LayerSet, rng: &mut Rng, reserved: &[(i32, i32)], blocks:
                 x1: lot.x1,
                 z1: lot.z1,
                 height: h,
-                ring,
             });
         }
     }

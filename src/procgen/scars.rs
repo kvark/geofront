@@ -200,59 +200,209 @@ fn skyline_gap_score(blocks: &[Block], i: usize) -> f32 {
 
 fn collapse_cut(b: Block) -> f32 {
     // Leave the lower portion, and drop the crown well below nearby roofs.
-    (b.height * 0.42).max(2.6).min((b.height - 3.2).max(2.6))
+    // Shorter buildings retain a little more height for the broken facade.
+    let frac = if b.height < 16.0 { 0.55 } else { 0.42 };
+    (b.height * frac).max(2.6).min((b.height - 3.2).max(2.6))
 }
 
-/// Deterministic selection. Nearer rings around the battle grid come first,
-/// and the mission count shuffles which blocks inside a ring are chosen.
-/// Collapsed scars are then assigned to crowns that silhouette from the
-/// default surface camera, so the missing top opens a gap in the skyline.
+/// Normalized position in the default 1100x720 Surface window.
+fn surface_uv(p: Vec3) -> (f32, f32) {
+    let fwd = (FOCUS - EYE).normalize_or_zero();
+    let right = fwd.cross(Vec3::Y).normalize_or_zero();
+    let up = right.cross(fwd);
+    let v = p - EYE;
+    let z = v.dot(fwd).max(0.001);
+    let ty = (0.85f32 * 0.5).tan();
+    let tx = ty * 1100.0 / 720.0;
+    (
+        v.dot(right) / z / tx * 0.5 + 0.5,
+        0.5 - v.dot(up) / z / ty * 0.5,
+    )
+}
+
+/// Inside the scene left of the right sidebar, and clear of NERV Command.
+fn clear_surface_point(p: Vec3) -> bool {
+    if (p - EYE).dot(FOCUS - EYE) <= 0.0 {
+        return false;
+    }
+    let (u, v) = surface_uv(p);
+    if !(0.02..0.66).contains(&u) || !(0.02..0.98).contains(&v) {
+        return false;
+    }
+    !(u < 0.515 && v > 0.585)
+}
+
+fn point_visible(blocks: &[Block], i: usize, p: Vec3) -> bool {
+    if !clear_surface_point(p) {
+        return false;
+    }
+    let delta = p - EYE;
+    let dist = delta.length();
+    let dir = delta / dist.max(0.001);
+    !blocks.iter().enumerate().any(|(j, o)| {
+        j != i
+            && ray_box(EYE, dir, *o)
+                .map(|hit| hit < dist - 0.15)
+                .unwrap_or(false)
+    })
+}
+
+/// Fraction of visible samples on the two faces turned toward the default camera,
+/// at the given world heights.
+fn facade_visibility(blocks: &[Block], i: usize, heights: &[f32]) -> f32 {
+    let b = blocks[i];
+    let mut seen = 0.0;
+    let mut total = 0.0;
+    for &y in heights {
+        for t in [0.2f32, 0.5, 0.8] {
+            for xface in [true, false] {
+                let p = if xface {
+                    Vec3::new(
+                        if EYE.x > b.cx() { b.x1 + 0.02 } else { b.x0 - 0.02 },
+                        y,
+                        b.z0 + b.d() * t,
+                    )
+                } else {
+                    Vec3::new(
+                        b.x0 + b.w() * t,
+                        y,
+                        if EYE.z > b.cz() { b.z1 + 0.02 } else { b.z0 - 0.02 },
+                    )
+                };
+                total += 1.0;
+                if point_visible(blocks, i, p) {
+                    seen += 1.0;
+                }
+            }
+        }
+    }
+    seen / total
+}
+
+/// How strongly a block reads to the default camera: visible screen area,
+/// weighted toward the camera eye. Zero when the block is hidden or covered.
+fn proximity_score(blocks: &[Block], i: usize, collapse: bool) -> f32 {
+    let b = blocks[i];
+    let cut = collapse_cut(b);
+    let visibility = if collapse {
+        if b.height < 6.0 {
+            return 0.0;
+        }
+        let crown = facade_visibility(blocks, i, &[cut * 0.55, cut * 0.9]);
+        let base = facade_visibility(blocks, i, &[0.6]);
+        if crown < 0.3 || base < 0.15 {
+            return 0.0;
+        }
+        0.7 * crown + 0.3 * base
+    } else {
+        facade_visibility(blocks, i, &[b.height * 0.4, b.height * 0.7, b.height * 0.9])
+    };
+    if visibility <= 0.0 {
+        return 0.0;
+    }
+    let dist = Vec3::new(b.cx(), b.height * 0.5, b.cz()).distance(EYE);
+    let screen_area = b.height * (b.w() + b.d()) / (dist * dist);
+    visibility * screen_area * (40.0 / dist).powi(3)
+}
+
+/// Deterministic selection biased toward the foreground cluster nearest the
+/// default Surface camera. The first collapse is the most readable near block.
+/// More damage spreads scars outward through the remaining visible city.
 pub fn select_scars(blocks: &[Block], missions: u32, damage: f32) -> Vec<Scar> {
     let count = scar_count(damage, blocks.len());
     if count == 0 {
         return Vec::new();
     }
-    let mut order: Vec<usize> = (0..blocks.len()).collect();
-    order.sort_by(|&a, &b| {
-        let key = |i: usize| {
-            let b = blocks[i];
-            let side = if b.cz() > 10.0 || b.cx() > 12.0 {
-                0u32
-            } else {
-                1u32
-            };
-            let short = if b.height < 8.0 { 1u32 } else { 0u32 };
-            let hash =
-                mix(missions.wrapping_mul(0x9e37_79b9) ^ (i as u32).wrapping_mul(0x85eb_ca6b))
-                    % 1000;
-            (b.ring.max(0) as u32) * 100_000 + side * 10_000 + short * 2_000 + hash
-        };
-        key(a).cmp(&key(b)).then(a.cmp(&b))
-    });
+    let jitter = |i: usize| {
+        let h = mix(missions.wrapping_mul(0x9e37_79b9) ^ (i as u32).wrapping_mul(0x85eb_ca6b)) % 1000;
+        0.9 + 0.2 * h as f32 / 999.0
+    };
+    let rank = |scores: &[f32], filter: &dyn Fn(usize) -> bool| -> Vec<usize> {
+        let mut v: Vec<usize> = (0..blocks.len()).filter(|&i| filter(i)).collect();
+        v.sort_by(|&a, &b| {
+            scores[b]
+                .partial_cmp(&scores[a])
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.cmp(&b))
+        });
+        v
+    };
+
+    let collapse_scores: Vec<f32> = (0..blocks.len())
+        .map(|i| proximity_score(blocks, i, true) * jitter(i))
+        .collect();
+    let surface_scores: Vec<f32> = (0..blocks.len())
+        .map(|i| proximity_score(blocks, i, false) * jitter(i))
+        .collect();
 
     let want_collapsed = ((count + 1) / 3).max(1);
-    let mut collapsed: Vec<usize> = (0..blocks.len())
-        .filter(|&i| skyline_gap_score(blocks, i) > 0.04)
+    let foreground = rank(&collapse_scores, &|i| collapse_scores[i] > 0.0);
+    let sky_scores: Vec<f32> = (0..blocks.len())
+        .map(|i| {
+            let score = skyline_gap_score(blocks, i);
+            let d = cam_dist(blocks[i]);
+            if score > 0.04 {
+                score * (50.0 / d.max(1.0)).powi(2) * jitter(i)
+            } else {
+                0.0
+            }
+        })
         .collect();
-    collapsed.sort_by(|&a, &b| {
-        let sa = skyline_gap_score(blocks, a);
-        let sb = skyline_gap_score(blocks, b);
-        // Mission count nudges ties so later missions can reshuffle near-equal crowns.
-        let ha = mix(missions.wrapping_mul(0x9e37_79b9) ^ (a as u32).wrapping_mul(0x85eb_ca6b)) % 17;
-        let hb = mix(missions.wrapping_mul(0x9e37_79b9) ^ (b as u32).wrapping_mul(0x85eb_ca6b)) % 17;
-        sb.partial_cmp(&sa)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(ha.cmp(&hb))
-            .then(a.cmp(&b))
-    });
+    let skyline = rank(&sky_scores, &|i| sky_scores[i] > 0.0);
+
+    let mut collapsed: Vec<usize> = Vec::new();
+    let mut fi = 0;
+    let mut si = 0;
+    while collapsed.len() < want_collapsed {
+        // Alternate foreground ruins with towers that open the skyline.
+        let prefer_front = collapsed.len() % 2 == 0;
+        let mut next = None;
+        for front in [prefer_front, !prefer_front] {
+            let (list, cursor) = if front {
+                (&foreground, &mut fi)
+            } else {
+                (&skyline, &mut si)
+            };
+            while *cursor < list.len() {
+                let i = list[*cursor];
+                *cursor += 1;
+                if !collapsed.contains(&i) {
+                    next = Some(i);
+                    break;
+                }
+            }
+            if next.is_some() {
+                break;
+            }
+        }
+        match next {
+            Some(i) => collapsed.push(i),
+            None => break,
+        }
+    }
     if collapsed.is_empty() {
         collapsed = (0..blocks.len())
             .filter(|&i| silhouetted(blocks, i) && blocks[i].height >= 12.0)
+            .take(want_collapsed)
             .collect();
     }
-    collapsed.truncate(want_collapsed.min(collapsed.len()));
 
-    let mut chosen: Vec<usize> = collapsed.clone();
+    // Prefer visible foreground facades; hidden blocks are only a fallback
+    // after the visible ones, still ordered by camera distance.
+    let order_scores: Vec<f32> = (0..blocks.len())
+        .map(|i| {
+            let visible = surface_scores[i];
+            if visible > 0.0 {
+                1.0 + visible
+            } else {
+                let d = cam_dist(blocks[i]).max(1.0);
+                0.5 * (20.0 / d).min(1.0) * jitter(i) / 1.1
+            }
+        })
+        .collect();
+    let order = rank(&order_scores, &|_| true);
+
+    let mut chosen = collapsed.clone();
     for i in order {
         if chosen.len() >= count {
             break;
@@ -269,8 +419,37 @@ pub fn select_scars(blocks: &[Block], missions: u32, damage: f32) -> Vec<Scar> {
             kind: ScarKind::Collapsed,
         });
     }
+    // Keep other scars off the backdrop directly behind the primary ruin,
+    // so its broken crown and smoke stand out.
+    let mut rest: Vec<usize> = chosen[collapsed.len()..].to_vec();
+    if let Some(&primary) = collapsed.first() {
+        let pb = blocks[primary];
+        let primary_u = surface_uv(Vec3::new(pb.cx(), collapse_cut(pb), pb.cz())).0;
+        let overlaps = |i: usize| {
+            let b = blocks[i];
+            let u = surface_uv(Vec3::new(b.cx(), b.height * 0.5, b.cz())).0;
+            cam_dist(b) > cam_dist(pb) + 2.0 && (u - primary_u).abs() < 0.085
+        };
+        let candidates = surface_order(&surface_scores);
+        let mut used = chosen.clone();
+        for slot in 0..rest.len() {
+            if !overlaps(rest[slot]) {
+                continue;
+            }
+            if let Some(&replacement) = candidates
+                .iter()
+                .find(|&&i| surface_scores[i] > 0.0 && !overlaps(i) && !used.contains(&i))
+            {
+                rest[slot] = replacement;
+                used.push(replacement);
+            }
+        }
+    }
+    let mut chosen_final = collapsed.clone();
+    chosen_final.extend(rest);
+
     let mut k = 0usize;
-    for block in chosen {
+    for block in chosen_final {
         if collapsed.contains(&block) {
             continue;
         }
@@ -283,6 +462,17 @@ pub fn select_scars(blocks: &[Block], missions: u32, damage: f32) -> Vec<Scar> {
         scars.push(Scar { block, kind });
     }
     scars
+}
+
+fn surface_order(scores: &[f32]) -> Vec<usize> {
+    let mut v: Vec<usize> = (0..scores.len()).collect();
+    v.sort_by(|&a, &b| {
+        scores[b]
+            .partial_cmp(&scores[a])
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.cmp(&b))
+    });
+    v
 }
 
 /// Apply scars to a copy of the city. Collapsed blocks lose their top floors.
@@ -404,62 +594,73 @@ fn soot_gradient(set: &mut LayerSet, b: Block, top: f32, start_frac: f32) {
     if top <= start + 0.6 {
         return;
     }
-    let bands = 4;
-    for (n, along_z) in faces {
+    // Irregular vertical tongues: untouched lower facade, a lighter sooted
+    // middle, and near-black scorching toward the top.
+    let strips = 7;
+    let pattern = [0.18f32, 0.0, 0.24, 0.08, 0.30, 0.03, 0.14];
+    for (face, (n, along_z)) in faces.into_iter().enumerate() {
         let span0 = if along_z { b.z0 } else { b.x0 };
         let span1 = if along_z { b.z1 } else { b.x1 };
         if span1 - span0 < 0.4 {
             continue;
         }
-        for k in 0..bands {
-            let t0 = k as f32 / bands as f32;
-            let t1 = (k + 1) as f32 / bands as f32;
-            let y0 = start + (top - start) * t0;
-            let y1 = start + (top - start) * t1;
-            let layer = if k < 2 { Layer::SootMid } else { Layer::Soot };
-            let inside = Vec3::new(b.cx(), (y0 + y1) * 0.5, b.cz());
-            face_quad(
-                set.m(layer),
-                facade_point(b, n, along_z, span0 + 0.04, y0, 0.06),
-                facade_point(b, n, along_z, span1 - 0.04, y0, 0.06),
-                facade_point(b, n, along_z, span1 - 0.04, y1, 0.06),
-                facade_point(b, n, along_z, span0 + 0.04, y1, 0.06),
-                inside,
-            );
+        for k in 0..strips {
+            let a0 = span0 + 0.04 + (span1 - span0 - 0.08) * k as f32 / strips as f32;
+            let a1 = span0 + 0.04 + (span1 - span0 - 0.08) * (k + 1) as f32 / strips as f32;
+            let v = pattern[(k + face * 2) % strips];
+            let len = top - start;
+            let low = start + len * v;
+            let mid = start + len * (0.48 + v * 0.6);
+            for (layer, y0, y1, out) in [
+                (Layer::SootMid, low, mid, 0.11),
+                (Layer::Soot, mid, top, 0.12),
+            ] {
+                let inside = Vec3::new(b.cx(), (y0 + y1) * 0.5, b.cz());
+                face_quad(
+                    set.m(layer),
+                    facade_point(b, n, along_z, a0, y0, out),
+                    facade_point(b, n, along_z, a1, y0, out),
+                    facade_point(b, n, along_z, a1, y1, out),
+                    facade_point(b, n, along_z, a0, y1, out),
+                    inside,
+                );
+            }
         }
     }
 }
 
 fn ember_and_smoke(set: &mut LayerSet, b: Block, y: f32, rng: &mut Rng) {
-    // Warm embers at the upper facade and a thin rising plume.
-    for k in 0..5 {
-        let x = b.x0 + b.w() * (0.14 + 0.18 * k as f32);
-        let z = b.z0 - 0.18;
-        let s = rng.range(0.42, 0.68);
+    // Small separate embers on the two camera-facing facades.
+    for k in 0..3 {
+        let t = 0.2 + 0.3 * k as f32;
+        let s = rng.range(0.10, 0.18);
+        let dy = rng.range(0.45, 1.05);
+        let x = b.x0 + b.w() * t;
+        let z = b.z0 + b.d() * (1.0 - t);
         set.m(Layer::Ember).cuboid(
-            Vec3::new(x - s, y - 0.85 - 0.08 * k as f32, z - s),
-            Vec3::new(x + s, y + 0.22, z + s * 0.45),
+            Vec3::new(x - s, y - dy - s, b.z0 - 0.20),
+            Vec3::new(x + s, y - dy + s * 1.3, b.z0 - 0.05),
+            Surf::Plain,
+            0.2,
+        );
+        set.m(Layer::Ember).cuboid(
+            Vec3::new(b.x1 + 0.05, y - dy - s, z - s),
+            Vec3::new(b.x1 + 0.20, y - dy + s * 1.3, z + s),
             Surf::Plain,
             0.2,
         );
     }
-    // Thin opaque plume, offset so it does not blanket the broken crown.
+    // Separate rounded puffs drift upward and sideways, leaving the crown open.
     let smoke = set.m(Layer::Smoke);
-    let mut px = b.cx() + b.w() * 0.18;
-    let mut pz = b.cz();
+    let mut px = b.x0 + b.w() * 0.3;
+    let mut pz = b.z1 - b.d() * 0.3;
     let mut py = y + 0.8;
     for k in 0..6 {
-        let w = 0.22 + 0.10 * k as f32;
-        let h = 1.3 + 0.28 * k as f32;
-        px += rng.range(-0.08, 0.18);
-        pz += rng.range(-0.06, 0.10);
-        smoke.cuboid(
-            Vec3::new(px - w, py, pz - w * 0.7),
-            Vec3::new(px + w, py + h, pz + w * 0.7),
-            Surf::Plain,
-            0.3,
-        );
-        py += h * 0.78;
+        let r = rng.range(0.18, 0.25) + 0.065 * k as f32;
+        smoke.sphere(Vec3::new(px, py, pz), r, 3, 5, Surf::Plain, 0.3);
+        px -= 0.28 + 0.04 * k as f32;
+        pz -= 0.12;
+        py += 0.65 + r * 0.8;
     }
 }
 
@@ -471,7 +672,9 @@ fn scorched(set: &mut LayerSet, b: Block, rng: &mut Rng) {
 
 fn collapsed_dress(set: &mut LayerSet, b: Block, rng: &mut Rng) {
     let cut = collapse_cut(b);
-    soot_gradient(set, b, cut - 0.05, 0.12);
+    // Leave the lowest part of the stump burnt less, so the gradient reads.
+    let start = (cut * 0.28 / b.height.max(0.1)).max(0.12);
+    soot_gradient(set, b, cut - 0.05, start);
     // Exposed floor slab at the break.
     set.m(Layer::ConcreteCool).cuboid(
         Vec3::new(b.x0 - 0.12, cut - 0.18, b.z0 - 0.12),
@@ -479,24 +682,28 @@ fn collapsed_dress(set: &mut LayerSet, b: Block, rng: &mut Rng) {
         Surf::Plain,
         0.4,
     );
-    // Pale broken slab edge, left visible instead of a soot cap.
-    set.m(Layer::ConcreteCool).cuboid(
-        Vec3::new(b.x0 - 0.02, cut + 0.06, b.z0 - 0.02),
-        Vec3::new(b.x1 + 0.02, cut + 0.22, b.z1 + 0.02),
+    // Dark interior floor inside the broken rim.
+    set.m(Layer::SootMid).cuboid(
+        Vec3::new(b.x0 + 0.25, cut + 0.08, b.z0 + 0.25),
+        Vec3::new(b.x1 - 0.25, cut + 0.11, b.z1 - 0.25),
         Surf::Plain,
         0.3,
     );
-    // Jagged broken crown, kept short so it does not refill the skyline gap.
+    // Jagged broken walls: taller at the back, low in front so the slab shows.
     let shards = 8;
     for i in 0..shards {
         let t = (i as f32 + 0.5) / shards as f32;
-        let h = rng.range(1.1, 3.4);
         let side = i % 4;
+        let h = if side == 1 || side == 2 {
+            rng.range(1.3, 2.8)
+        } else {
+            rng.range(0.3, 1.25)
+        };
         let (x, z, sx, sz) = match side {
-            0 => (b.x1 - 0.06, b.z0 + t * b.d(), 0.14, 0.26),
-            1 => (b.x0 + 0.06, b.z0 + t * b.d(), 0.14, 0.26),
-            2 => (b.x0 + t * b.w(), b.z1 - 0.06, 0.26, 0.14),
-            _ => (b.x0 + t * b.w(), b.z0 + 0.06, 0.26, 0.14),
+            0 => (b.x1 - 0.08, b.z0 + t * b.d(), 0.16, b.d() * 0.13),
+            1 => (b.x0 + 0.08, b.z0 + t * b.d(), 0.16, b.d() * 0.23),
+            2 => (b.x0 + t * b.w(), b.z1 - 0.08, b.w() * 0.18, 0.16),
+            _ => (b.x0 + t * b.w(), b.z0 + 0.08, b.w() * 0.13, 0.16),
         };
         let layer = if i % 2 == 0 { Layer::Soot } else { Layer::ConcreteDark };
         set.m(layer).cuboid(
@@ -505,15 +712,21 @@ fn collapsed_dress(set: &mut LayerSet, b: Block, rng: &mut Rng) {
             Surf::Plain,
             0.3,
         );
+        // Pale fractured edge on each remaining wall.
+        set.m(Layer::ConcreteCool).cuboid(
+            Vec3::new(x - sx - 0.01, cut + h, z - sz - 0.01),
+            Vec3::new(x + sx + 0.01, cut + h + 0.10, z + sz + 0.01),
+            Surf::Plain,
+            0.3,
+        );
     }
-    // Rebar edges at the break.
+    // Rebar edges along the camera-facing break.
     for k in 0..5 {
-        let x = b.x0 + b.w() * (0.15 + 0.16 * k as f32);
-        let z = b.z0 + 0.12;
+        let z = b.z0 + b.d() * (0.12 + 0.18 * k as f32);
         set.m(Layer::Steel).beam(
-            Vec3::new(x, cut, z),
-            Vec3::new(x + rng.range(-0.12, 0.12), cut + rng.range(1.4, 2.6), z - rng.range(0.0, 0.25)),
-            0.045,
+            Vec3::new(b.x1 - 0.1, cut, z),
+            Vec3::new(b.x1 + rng.range(0.0, 0.3), cut + rng.range(0.9, 1.8), z + rng.range(-0.15, 0.15)),
+            0.07,
             Surf::Plain,
         );
     }
@@ -522,18 +735,36 @@ fn collapsed_dress(set: &mut LayerSet, b: Block, rng: &mut Rng) {
 }
 
 fn rubble(set: &mut LayerSet, b: Block, rng: &mut Rng) {
-    let n = 14;
+    // Spill broken concrete toward the default camera, with a few pieces
+    // around the other sides. Nearer chunks are smaller as they spread out.
+    let n = 20;
     for i in 0..n {
-        let ang = i as f32 / n as f32 * std::f32::consts::TAU + rng.range(-0.15, 0.15);
-        let reach = 0.7 + rng.range(0.0, 1.3);
-        let cx = b.cx() + ang.cos() * (b.w() * 0.5 + reach);
-        let cz = b.cz() + ang.sin() * (b.d() * 0.5 + reach);
-        let s = rng.range(0.55, 1.35);
-        let h = rng.range(0.4, 1.5);
-        let layer = if i % 3 == 0 {
-            Layer::Steel
+        let tier = if i < 8 { 0 } else if i < 16 { 1 } else { 2 };
+        let t = rng.range(0.05, 0.95);
+        let reach = match tier {
+            0 => rng.range(0.15, 0.45),
+            1 => rng.range(0.65, 1.05),
+            _ => rng.range(1.2, 1.6),
+        };
+        let (cx, cz) = if i % 4 == 3 {
+            // Behind the far sides, completing the skirt.
+            (b.x0 - reach, b.z0 + b.d() * t)
+        } else if i % 4 == 2 {
+            (b.x0 + b.w() * t, b.z0 - reach)
         } else {
-            Layer::ConcreteDark
+            (b.x1 + reach, b.z0 + b.d() * t)
+        };
+        let s = rng.range(0.18, 0.40) + if tier == 0 { 0.10 } else { 0.0 };
+        let h = match tier {
+            0 => rng.range(0.55, 1.15),
+            1 => rng.range(0.35, 0.75),
+            _ => rng.range(0.22, 0.5),
+        };
+        let layer = match i % 4 {
+            0 => Layer::ConcreteCool,
+            1 => Layer::ConcreteWarm,
+            2 => Layer::ConcreteDark,
+            _ => Layer::ConcreteCool,
         };
         set.m(layer).cuboid(
             Vec3::new(cx - s, 0.0, cz - s * 0.75),
@@ -541,6 +772,15 @@ fn rubble(set: &mut LayerSet, b: Block, rng: &mut Rng) {
             Surf::Plain,
             rng.f(),
         );
+        if i < 5 {
+            // A second layer of debris stacked against the ruined wall.
+            set.m(Layer::ConcreteWarm).cuboid(
+                Vec3::new(cx - s * 0.6, h, cz - s * 0.5),
+                Vec3::new(cx + s * 0.5, h + s * 0.8, cz + s * 0.5),
+                Surf::Plain,
+                0.4,
+            );
+        }
     }
 }
 
@@ -697,8 +937,9 @@ mod tests {
         assert!(a.iter().any(|s| s.kind == ScarKind::Collapsed));
         for scar in a.iter().filter(|s| s.kind == ScarKind::Collapsed) {
             assert!(
-                skyline_gap_score(&blocks, scar.block) > 0.04,
-                "collapsed block {} should open a skyline gap from the default surface camera",
+                skyline_gap_score(&blocks, scar.block) > 0.04
+                    || proximity_score(&blocks, scar.block, true) > 0.0,
+                "collapsed block {} should be readable from the default surface camera",
                 scar.block
             );
         }
@@ -716,11 +957,48 @@ mod tests {
         // A different mission count may reshuffle, but stays deterministic.
         assert_eq!(other, select_scars(&blocks, 2, 11.0));
 
-        let near = a.iter().filter(|s| blocks[s.block].ring <= 2).count();
+        let mut distances: Vec<f32> = blocks.iter().map(|b| cam_dist(*b)).collect();
+        distances.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let median = distances[distances.len() / 2];
+        let mean: f32 =
+            a.iter().map(|s| cam_dist(blocks[s.block])).sum::<f32>() / a.len() as f32;
         assert!(
-            near * 2 >= a.len(),
-            "scars should prefer the battle district"
+            mean < median,
+            "scars should prefer the foreground near the default camera: {mean} vs {median}"
         );
+    }
+
+    #[test]
+    fn first_low_damage_scar_is_a_visible_near_camera_block() {
+        let blocks = skyline::build().blocks;
+        let nearest = blocks
+            .iter()
+            .map(|b| cam_dist(*b))
+            .fold(f32::INFINITY, f32::min);
+        for missions in 1..=4 {
+            assert!(select_scars(&blocks, missions, 0.0).is_empty());
+            assert!(select_scars(&blocks, missions, 0.4).is_empty());
+            for damage in [1.0, 11.0] {
+                let scars = select_scars(&blocks, missions, damage);
+                let first = scars[0];
+                let b = blocks[first.block];
+                assert_eq!(first.kind, ScarKind::Collapsed);
+                assert!(
+                    cam_dist(b) <= nearest + 5.0,
+                    "first scar should be near the camera, got block {} at {}",
+                    first.block,
+                    cam_dist(b)
+                );
+                let cut = collapse_cut(b);
+                assert!(clear_surface_point(Vec3::new(b.x1, cut, b.z0)));
+                assert!(facade_visibility(&blocks, first.block, &[cut * 0.9]) >= 0.3);
+                assert!(facade_visibility(&blocks, first.block, &[0.6]) >= 0.15);
+                let mut unique: Vec<usize> = scars.iter().map(|s| s.block).collect();
+                unique.sort_unstable();
+                unique.dedup();
+                assert_eq!(unique.len(), scars.len());
+            }
+        }
     }
 
     #[test]
