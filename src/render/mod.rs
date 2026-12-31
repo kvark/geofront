@@ -292,7 +292,12 @@ pub struct Arena {
 }
 
 impl Arena {
-    pub fn spawn(engine: &mut blade_engine::Engine, mode: ViewMode, mission: &Mission) -> Self {
+    pub fn spawn(
+        engine: &mut blade_engine::Engine,
+        mode: ViewMode,
+        mission: &Mission,
+        scars: Option<(u32, f32)>,
+    ) -> Self {
         info!("Spawning arena: {:?}", mode);
         let mut stage_handles = Vec::new();
         let mut visuals = HashMap::new();
@@ -303,7 +308,8 @@ impl Arena {
                 stage_handles.extend(spawn_surface_roads(engine, 8, 8));
                 // Own towers, pop-ups, pylons and ridges (src/procgen): same
                 // canyon cells as the old Kenney ring, street left open.
-                sky = Some(skyline::Skyline::spawn(engine));
+                let surface_scars = if mode == ViewMode::CitySurface { scars } else { None };
+                sky = Some(skyline::Skyline::spawn_with_scars(engine, surface_scars));
                 if mode == ViewMode::Battle {
                     for mech in &mission.mechs {
                         let vis = spawn_mech(engine, mech);

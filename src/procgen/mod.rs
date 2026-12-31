@@ -10,6 +10,7 @@
 //! channel (see [Surf]) and the shader picks a procedural look from it.
 
 pub mod skyline;
+pub mod scars;
 pub mod units;
 
 use std::collections::HashMap;

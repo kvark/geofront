@@ -604,15 +604,17 @@ pub fn establishing_eye(c: Vec3, prefer: Vec3, units: &[Vec3]) -> Option<Vantage
 }
 
 impl Skyline {
-    pub fn spawn(engine: &mut blade_engine::Engine) -> Self {
-        let sky = Self::spawn_models(engine);
+    /// Surface view: replace the city model with a scarred copy when the last
+    /// mission left damage. `None` keeps the pristine cached city.
+    pub fn spawn_with_scars(engine: &mut blade_engine::Engine, scars: Option<(u32, f32)>) -> Self {
+        let sky = Self::spawn_models(engine, scars);
         // Height map for the kill shot's vantage search, built now (mission
         // load) so the first kill doesn't pay for it.
         let _ = with_heights(|_| ());
         sky
     }
 
-    fn spawn_models(engine: &mut blade_engine::Engine) -> Self {
+    fn spawn_models(engine: &mut blade_engine::Engine, scars: Option<(u32, f32)>) -> Self {
         MODELS.with(|cell| {
             let mut cache = cell.borrow_mut();
             if cache.is_none() {
@@ -632,10 +634,11 @@ impl Skyline {
                 *cache = Some((sky, Models { city, popups }));
             }
             let (sky, models) = cache.as_ref().expect("skyline models");
+            let city = scarred_city(engine, sky, models.city, scars);
             let mut handles = Vec::new();
             handles.push(engine.add_object_with_model(
                 "tokyo3-city",
-                models.city,
+                city,
                 transform(Vec3::ZERO),
                 blade_engine::DynamicInput::Empty,
             ));
@@ -811,4 +814,42 @@ mod tests {
         let (hull, _) = convert(&m.to_hull());
         assert!(hull.iter().all(|v| v.bitangent_sign == HULL_FLAG && v.tex_coords[0] == Surf::Plain.uv_tag()));
     }
+}
+
+thread_local! {
+    static SCARS: RefCell<Option<(u32, u32, ModelHandle)>> = const { RefCell::new(None) };
+}
+
+fn scarred_city(
+    engine: &mut blade_engine::Engine,
+    sky: &pg::Skyline,
+    pristine: ModelHandle,
+    scars: Option<(u32, f32)>,
+) -> ModelHandle {
+    let Some((missions, damage)) = scars else {
+        return pristine;
+    };
+    let picked = crate::procgen::scars::select_scars(&sky.blocks, missions, damage);
+    if picked.is_empty() {
+        return pristine;
+    }
+    let key = (damage * 10.0).round() as u32;
+    SCARS.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if let Some((m, k, model)) = *cache {
+            if m == missions && k == key {
+                return model;
+            }
+        }
+        let set = crate::procgen::scars::apply(&sky.city, &sky.blocks, &picked);
+        info!(
+            "City scars: {} blocks, {} city triangles (pristine {})",
+            picked.len(),
+            set.triangle_count(),
+            sky.city.triangle_count()
+        );
+        let model = engine.create_model("tokyo3-city-scars", geometries(&set));
+        *cache = Some((missions, key, model));
+        model
+    })
 }

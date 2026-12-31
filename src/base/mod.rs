@@ -112,6 +112,16 @@ impl Base {
         true
     }
 
+    /// Last recorded mission's damage, for the surface view. None if no
+    /// mission has ended. Does not modify the record.
+    pub(crate) fn surface_scars(&self) -> Option<(u32, f32)> {
+        self.last_result.as_ref()?;
+        Some((
+            self.missions_completed,
+            (100.0 - self.city_integrity).clamp(0.0, 100.0),
+        ))
+    }
+
     /// Allow the next mission to be recorded, keeping all previous records.
     pub(crate) fn begin_mission(&mut self) {
         self.recorded = false;
