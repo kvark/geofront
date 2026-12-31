@@ -412,6 +412,12 @@ impl Arena {
             // Wind-up holds Idle (lean is positional); Punch starts when telegraph ends.
             set_clip(v, MechClip::Idle);
         }
+        if let (Some(tid), Some(kind)) = (hit_target, attacker_kind) {
+            let ends = self.visuals.get(&id).map(|v| v.pos).zip(self.visuals.get(&tid).map(|v| v.pos));
+            if let Some((from, to)) = ends {
+                self.fx.windup(id, from, to, kind, profile.telegraph);
+            }
+        }
         if let Some(tid) = hit_target {
             self.pending_hits.push(PendingHit {
                 target_id: tid,
@@ -803,7 +809,7 @@ impl Arena {
         for (tid, dur, dir, at_field, shattered, kind) in due {
             if at_field {
                 self.spawn_at_field_fx(tid, shattered);
-                self.fx.block(tid, dir, &self.visuals);
+                self.fx.block(tid, dir, shattered, &self.visuals);
             } else {
                 self.play_hit(tid, dur, dir);
                 self.spawn_impact(tid, dir, kind);
