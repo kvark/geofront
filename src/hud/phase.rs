@@ -92,7 +92,7 @@ impl Phases {
         let col = if player { BLUE } else { RED };
         let dir = if player { 1.0 } else { -1.0 };
         let cy = view.min.y + view.height() * 0.34;
-        let h = 58.0 * s;
+        let h = 74.0 * s;
         let slope = 14.0 * s;
         // The band sweeps in from one side and leaves by the other.
         let wv = view.width() + 2.0 * slope;
@@ -115,9 +115,9 @@ impl Phases {
             let fx = a + ((i as f32 * 0.618 + age * 3.0 * dir).rem_euclid(1.0)) * (b - a);
             p.line_segment([Pos2::new(fx, fy), Pos2::new(fx - dir * 60.0 * s, fy)], st(1.0, with_alpha(Color32::WHITE, 0.25)));
         }
-        let label = if player { "PLAYER PHASE" } else { "ENEMY PHASE" };
+        let label = if player { "PLAYER PHASE" } else { "ANGEL PHASE" };
         let tx = view.center().x - 40.0 * s + dir * 50.0 * s * (1.0 - u_in);
-        let size = 40.0 * s;
+        let size = 52.0 * s;
         let painter = p.with_clip_rect(Rect::from_x_y_ranges(a.max(view.min.x)..=b.min(view.max.x), view.y_range()));
         slanted(&painter, Pos2::new(tx + 3.0 * s, cy + 3.0 * s), label, size, Color32::BLACK, Align2::CENTER_CENTER);
         slanted(&painter, Pos2::new(tx, cy), label, size, Color32::WHITE, Align2::CENTER_CENTER);

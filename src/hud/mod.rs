@@ -11,6 +11,7 @@ mod cutin;
 mod phase;
 mod draw;
 mod readout;
+mod feel;
 
 use crate::combat::{CombatFx, Grid, Mission, TurnPhase};
 use crate::render::{cell_to_world, ViewMode};
@@ -57,6 +58,9 @@ pub struct Magi {
     readouts: readout::Readouts,
     /// Harness only: GEOFRONT_STAMP_DEMO=1 queues three blocked hits once.
     demo_chain: bool,
+    /// Cursor in egui points, if it is over the window.
+    pointer: Option<Pos2>,
+    limb_label: &'static str,
 }
 
 struct Vote {
@@ -90,6 +94,8 @@ impl Magi {
             phases: phase::Phases::new(),
             readouts: readout::Readouts::default(),
             demo_chain: std::env::var_os("GEOFRONT_STAMP_DEMO").is_some(),
+            pointer: None,
+            limb_label: "TORSO",
         }
     }
 
@@ -172,6 +178,12 @@ impl Magi {
         if !up {
             self.cross_cams = 0;
         }
+    }
+
+    /// Cursor position in egui points, and the limb the attack preview names.
+    pub fn set_pointer(&mut self, pointer: Option<Pos2>, limb: LimbKind) {
+        self.pointer = pointer;
+        self.limb_label = readout::limb_label(limb);
     }
 
     pub fn set_camera(&mut self, cam: &blade_engine::FrameCamera) {
@@ -309,6 +321,24 @@ impl Magi {
         let banner_up = self.pattern_t > 0.0 || self.emergency_t > 0.0;
         if self.cutin.remaining() <= 0.0 && !banner_up && !self.phases.wipe_visible() && !result {
             self.readouts.show(painter, view_rect, s, &project, unit, self.clock, self.cross_up);
+        }
+        if !result && !self.full_frame() && !self.cross_up && self.cutin.remaining() <= 0.0 {
+            let hover = self.pointer.and_then(|cursor| {
+                let (eye, q, fov) = self.camera?;
+                feel::pick_hover(eye, q, fov, screen, cursor, mission, &project)
+            });
+            feel::draw_field(
+                painter,
+                view_rect,
+                s,
+                &project,
+                &feel::FeelView {
+                    mission,
+                    selected: player,
+                    hover,
+                    limb_label: self.limb_label,
+                },
+            );
         }
         // Banners last, so damage numbers never sit on top of them.
         let banner = match self.forced {
