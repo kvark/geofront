@@ -487,10 +487,48 @@ fn raster_fs(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
     proc_emit += w_gls * wall_amt * g_lines * sky_refl * 0.5;
     proc_emit += g_pane * lit_on * warm_or_cyan * 0.5;
 
+    // Procedural painted surface detail for 3D Evas and Angels (CLASS_UNIT).
+    // input.uv.y encodes the material grain class:
+    //   0.1 = Eva armor plate (crisp mecha panel seams + subtle bevel sheen)
+    //   0.3 = Eva ribbed under-suit / neck / waist / umbilical cable
+    //   0.5 = Angel organic hide / glossy chitin (sinew contour grain)
+    //   0.7 = Angel ivory bone (micro-striations & crevice darkening)
+    //   0.9 = Emissive core / eyes / whips (clean, un-patterned)
+    let w_unit = select(0.0, 1.0, pclass == CLASS_UNIT);
+    var unit_rough = clamp(draw_params.material.z * mr_sample.y, 0.0, 1.0);
+    if w_unit > 0.5 && pdetail > 0.01 {
+        let u_mat = input.uv.y;
+        let wp = input.world_pos;
+        if u_mat < 0.2 {
+            // Eva armor: crisp anime mecha panel seams & subtle metallic sheen.
+            let py = abs(fract(wp.y * 2.4) - 0.5);
+            let px = abs(fract((wp.x + wp.z) * 1.9) - 0.5);
+            let seam = max(smoothstep(0.475, 0.498, py), smoothstep(0.482, 0.498, px) * 0.75);
+            let bevel = smoothstep(0.45, 0.475, py) * (1.0 - smoothstep(0.475, 0.49, py)) * 0.08;
+            base_color *= (1.0 - seam * 0.22 * pdetail + bevel * pdetail);
+            unit_rough = clamp(unit_rough - bevel * 0.25, 0.15, 0.95);
+        } else if u_mat < 0.4 {
+            // Eva ribbed elastomer under-suit & umbilical cable.
+            let rib = 0.5 + 0.5 * sin(wp.y * 38.0 + (wp.x + wp.z) * 14.0);
+            base_color *= mix(0.84, 1.06, rib * pdetail);
+        } else if u_mat < 0.6 {
+            // Angel organic hide / glossy chitin: sinew striations.
+            let sinew = sin(wp.y * 15.0 + sin(wp.x * 6.0 - wp.z * 6.0) * 1.6);
+            let grain = smoothstep(-0.2, 0.85, sinew);
+            base_color *= mix(0.88, 1.08, grain * pdetail);
+            unit_rough = clamp(unit_rough + (0.5 - grain) * 0.10, 0.18, 0.92);
+        } else if u_mat < 0.8 {
+            // Angel ivory bone: warm striation & subtle fissure darkening.
+            let crack = abs(fract(wp.y * 5.2 + sin(wp.x * 9.0 + wp.z * 9.0) * 0.18) - 0.5);
+            let fissure = smoothstep(0.46, 0.498, crack);
+            base_color *= (1.0 - fissure * 0.18 * pdetail);
+        }
+    }
+
     let mat = material_from_metallic_roughness(
         base_color,
         clamp(draw_params.material.y * mr_sample.z, 0.0, 1.0),
-        clamp(draw_params.material.z * mr_sample.y, 0.0, 1.0),
+        unit_rough,
     );
 
     let v = normalize(frame_params.camera_pos.xyz - input.world_pos);
