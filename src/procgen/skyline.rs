@@ -34,9 +34,13 @@ pub enum Layer {
     Ground,
     RidgeNear,
     RidgeFar,
+    Water,
+    Forest,
+    Pyramid,
+    ShaftGlow,
 }
 
-pub const LAYERS: [Layer; 15] = [
+pub const LAYERS: [Layer; 19] = [
     Layer::ConcreteWarm,
     Layer::ConcreteCool,
     Layer::ConcreteDark,
@@ -52,6 +56,10 @@ pub const LAYERS: [Layer; 15] = [
     Layer::Ground,
     Layer::RidgeNear,
     Layer::RidgeFar,
+    Layer::Water,
+    Layer::Forest,
+    Layer::Pyramid,
+    Layer::ShaftGlow,
 ];
 
 pub struct MatSpec {
@@ -79,6 +87,10 @@ impl Layer {
             Layer::Ground => "ground",
             Layer::RidgeNear => "ridge-near",
             Layer::RidgeFar => "ridge-far",
+            Layer::Water => "water",
+            Layer::Forest => "forest",
+            Layer::Pyramid => "pyramid",
+            Layer::ShaftGlow => "shaft-glow",
         }
     }
 
@@ -107,6 +119,11 @@ impl Layer {
             Layer::Ground => m([0.05, 0.04, 0.07], 0.0, 1.0, [0.05, 0.02, 0.06]),
             Layer::RidgeNear => m([0.20, 0.08, 0.10], 0.0, 1.0, [1.0, 0.30, 0.2]),
             Layer::RidgeFar => m([0.30, 0.12, 0.14], 0.0, 1.0, [2.1, 0.66, 0.42]),
+            // Geofront underground materials (empty in battle/surface views).
+            Layer::Water => m([0.08, 0.27, 0.36], 0.18, 0.36, [0.03, 0.11, 0.16]),
+            Layer::Forest => m([0.13, 0.30, 0.15], 0.0, 0.90, [0.02, 0.06, 0.02]),
+            Layer::Pyramid => m([0.22, 0.25, 0.31], 0.22, 0.56, [0.02, 0.02, 0.03]),
+            Layer::ShaftGlow => m([1.0, 0.94, 0.78], 0.0, 1.0, [2.8, 2.35, 1.55]),
         }
     }
 
@@ -1013,42 +1030,338 @@ fn basin(set: &mut LayerSet, rng: &mut Rng) {
 }
 
 /// Height of the Geofront cavern ceiling.
-pub const CAVERN_CEILING: f32 = 42.0;
+pub const CAVERN_CEILING: f32 = 48.0;
 
-/// The Geofront cavern shell: ceiling with lamp grid, a rock wall ring, a
-/// dark floor and skyscrapers hanging upside down from the ceiling (their
-/// roofs become glowing amber undersides).
+/// Build one vertical Eva launch shaft with open-frame steel truss columns,
+/// dual catapult guide rails, sequential amber/cyan status lights, and
+/// armoured blast-door collars at both the cavern floor and ceiling.
+fn eva_launch_shaft(set: &mut LayerSet, pos: Vec2, top_y: f32) {
+    let (cx, cz) = (pos.x, pos.y);
+    let r = 1.55;
+    // Floor docking collar & blast doors.
+    set.m(Layer::ConcreteDark).cuboid_faces(
+        Vec3::new(cx - r - 0.8, -0.4, cz - r - 0.8),
+        Vec3::new(cx + r + 0.8, 1.6, cz + r + 0.8),
+        Surf::Plain,
+        0.5,
+        true,
+        false,
+    );
+    set.m(Layer::Steel).cuboid_faces(
+        Vec3::new(cx - r - 1.1, -0.2, cz - r - 1.1),
+        Vec3::new(cx + r + 1.1, 0.55, cz + r + 1.1),
+        Surf::Plain,
+        0.5,
+        true,
+        false,
+    );
+    // Ceiling penetration armoured collar (connecting to surface pop-up shafts).
+    set.m(Layer::Steel).cuboid_faces(
+        Vec3::new(cx - r - 1.2, top_y - 2.6, cz - r - 1.2),
+        Vec3::new(cx + r + 1.2, top_y + 0.4, cz + r + 1.2),
+        Surf::Plain,
+        0.5,
+        false,
+        true,
+    );
+    // 4 heavy corner truss columns rising from floor dock to ceiling.
+    let col = 0.24;
+    for &(sx, sz) in &[(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let px = cx + sx * r;
+        let pz = cz + sz * r;
+        set.m(Layer::Steel).cuboid_faces(
+            Vec3::new(px - col, 1.4, pz - col),
+            Vec3::new(px + col, top_y - 2.4, pz + col),
+            Surf::Plain,
+            0.5,
+            false,
+            false,
+        );
+    }
+    // Dual parallel Eva catapult guide rails inside the shaft.
+    for sx in [-0.72f32, 0.72] {
+        set.m(Layer::ConcreteCool).cuboid_faces(
+            Vec3::new(cx + sx - 0.14, 0.6, cz - 0.22),
+            Vec3::new(cx + sx + 0.14, top_y - 1.5, cz + 0.22),
+            Surf::Plain,
+            0.5,
+            false,
+            false,
+        );
+    }
+    // Horizontal truss rings & sequential launch-bay status lights every 4.2 m.
+    let mut y = 4.0;
+    let mut step = 0;
+    while y < top_y - 3.0 {
+        let m = set.m(Layer::Steel);
+        m.cuboid(Vec3::new(cx - r, y, cz - r - 0.1), Vec3::new(cx + r, y + 0.22, cz - r + 0.1), Surf::Plain, 0.5);
+        m.cuboid(Vec3::new(cx - r, y, cz + r - 0.1), Vec3::new(cx + r, y + 0.22, cz + r + 0.1), Surf::Plain, 0.5);
+        m.cuboid(Vec3::new(cx - r - 0.1, y, cz - r), Vec3::new(cx - r + 0.1, y + 0.22, cz + r), Surf::Plain, 0.5);
+        m.cuboid(Vec3::new(cx + r - 0.1, y, cz - r), Vec3::new(cx + r + 0.1, y + 0.22, cz + r), Surf::Plain, 0.5);
+        let lamp = if step % 3 == 0 { Layer::LightsCyan } else { Layer::Amber };
+        set.m(lamp).cuboid(
+            Vec3::new(cx - 0.55, y + 0.04, cz - r - 0.14),
+            Vec3::new(cx + 0.55, y + 0.18, cz - r + 0.14),
+            Surf::Lamp,
+            0.5,
+        );
+        set.m(lamp).cuboid(
+            Vec3::new(cx - 0.55, y + 0.04, cz + r - 0.14),
+            Vec3::new(cx + 0.55, y + 0.18, cz + r + 0.14),
+            Surf::Lamp,
+            0.5,
+        );
+        y += 4.2;
+        step += 1;
+    }
+}
+
+/// Build the NERV Pyramid HQ, foundation island, and 4 radial lake causeways.
+fn nerv_pyramid(set: &mut LayerSet, centre: Vec2) {
+    let (cx, cz) = (centre.x, centre.y);
+    // Broad armoured concrete & steel island plinth rising out of the Geofront lake.
+    let island_r = 16.5;
+    set.m(Layer::ConcreteDark).cylinder(Vec3::new(cx, -1.2, cz), island_r, 1.9, 8, Surf::Plain, 0.5);
+    set.m(Layer::Steel).cylinder(Vec3::new(cx, 0.7, cz), island_r - 0.8, 0.45, 8, Surf::Plain, 0.5);
+    // Perimeter island amber warning lights.
+    for i in 0..8 {
+        let a = i as f32 / 8.0 * std::f32::consts::TAU + 0.39;
+        let p = Vec3::new(cx + a.cos() * (island_r - 1.1), 1.22, cz + a.sin() * (island_r - 1.1));
+        set.m(Layer::Amber).cuboid(p - Vec3::splat(0.18), p + Vec3::splat(0.18), Surf::Lamp, 0.5);
+    }
+
+    // Iconic 4-sided NERV Pyramid HQ (lofted in 4 tiers with glowing command slits).
+    let y0 = 1.15;
+    let h = 16.2;
+    let base_half = 11.4;
+    let tier_fracs = [0.0f32, 0.34, 0.66, 0.92, 1.0];
+    let ring = |f: f32| -> Vec<Vec3> {
+        let y = y0 + h * f;
+        let s = base_half * (1.0 - f * 0.94);
+        vec![
+            Vec3::new(cx - s, y, cz - s),
+            Vec3::new(cx + s, y, cz - s),
+            Vec3::new(cx + s, y, cz + s),
+            Vec3::new(cx - s, y, cz + s),
+        ]
+    };
+    let rings: Vec<Vec<Vec3>> = tier_fracs.iter().map(|&f| ring(f)).collect();
+    set.m(Layer::Pyramid).loft(&rings, true, true, Surf::Plain, 0.5);
+
+    // Bold steel corner structural ribs climbing all 4 pyramid edges.
+    let apex = Vec3::new(cx, y0 + h, cz);
+    for &(sx, sz) in &[(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let corner = Vec3::new(cx + sx * base_half, y0, cz + sz * base_half);
+        set.m(Layer::Steel).beam(corner, apex + Vec3::new(sx * 0.65, 0.0, sz * 0.65), 0.34, Surf::Plain);
+    }
+
+    // Horizontal glowing amber NERV command-deck window bands & steel collars.
+    for &f in &[0.34f32, 0.66] {
+        let y = y0 + h * f;
+        let s = base_half * (1.0 - f * 0.94) + 0.14;
+        set.m(Layer::Steel).cuboid(
+            Vec3::new(cx - s, y - 0.25, cz - s),
+            Vec3::new(cx + s, y + 0.35, cz + s),
+            Surf::Plain,
+            0.5,
+        );
+        set.m(Layer::Amber).cuboid(
+            Vec3::new(cx - s - 0.05, y - 0.06, cz - s - 0.05),
+            Vec3::new(cx + s + 0.05, y + 0.16, cz + s + 0.05),
+            Surf::Lamp,
+            0.5,
+        );
+    }
+
+    // Apex observation crown, NERV spire & crimson beacon.
+    set.m(Layer::Steel).cuboid(
+        Vec3::new(cx - 1.1, y0 + h - 0.3, cz - 1.1),
+        Vec3::new(cx + 1.1, y0 + h + 0.7, cz + 1.1),
+        Surf::Plain,
+        0.5,
+    );
+    set.m(Layer::Steel).beam(apex + Vec3::Y * 0.6, apex + Vec3::Y * 4.4, 0.09, Surf::Plain);
+    set.m(Layer::Beacon).cuboid(
+        apex + Vec3::new(-0.24, 4.3, -0.24),
+        apex + Vec3::new(0.24, 4.85, 0.24),
+        Surf::Lamp,
+        0.5,
+    );
+
+    // 4 radial concrete causeway bridges crossing the Geofront lake to the forest shore.
+    let lake_r = 41.0;
+    for dir in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
+        let perp = Vec2::new(-dir.y, dir.x);
+        let p0 = centre + dir * (island_r - 1.5);
+        let p1 = centre + dir * (lake_r + 2.5);
+        let lo = p0.min(p1) - perp.abs() * 1.9;
+        let hi = p0.max(p1) + perp.abs() * 1.9;
+        set.m(Layer::ConcreteWarm).cuboid_faces(
+            Vec3::new(lo.x, -0.2, lo.y),
+            Vec3::new(hi.x, 0.65, hi.y),
+            Surf::Plain,
+            0.5,
+            true,
+            false,
+        );
+        // Causeway edge lamp posts.
+        for k in 1..=4 {
+            let p = p0.lerp(p1, k as f32 / 5.0);
+            for side in [-1.65f32, 1.65] {
+                let lp = p + perp * side;
+                set.m(Layer::Amber).cuboid(
+                    Vec3::new(lp.x - 0.12, 0.65, lp.y - 0.12),
+                    Vec3::new(lp.x + 0.12, 0.92, lp.y + 0.12),
+                    Surf::Lamp,
+                    0.5,
+                );
+            }
+        }
+    }
+}
+
+/// The Evangelion Geofront underground: vaulted armored dome cavern, hanging
+/// inverted Tokyo-3 stalactite towers, glowing sunlight-collector ceiling
+/// panels & diagonal light shafts, NERV Pyramid HQ on a subterranean lake
+/// encircled by forest, and vertical Eva launch shafts & catapult rails.
 pub fn cavern() -> LayerSet {
     let c = CAVERN_CEILING;
     let mut rng = Rng::new(0x6e0f_407);
     let mut set = LayerSet::new();
-    let centre = Vec2::new(0.0, 10.0);
-    // Hanging towers on two rings and a few over the facility, leaving the
-    // overview camera's corner (south-west) open.
+    let centre = Vec2::new(4.0, 12.0);
+
+    // 1. Vaulted armored dome cavern (lofted inward-facing dome + 3 concentric
+    //    armored plate rings + 12 curved steel structural arch ribs).
+    let dome_sides = 24;
+    let dome_levels: [(f32, f32); 5] = [
+        (-4.0, 96.0),
+        (12.0, 95.0),
+        (26.0, 90.0),
+        (38.0, 82.0),
+        (c, 70.0),
+    ];
+    let dome_rings: Vec<Vec<Vec3>> = dome_levels
+        .iter()
+        .map(|&(y, r)| {
+            (0..dome_sides)
+                .map(|i| {
+                    let a = i as f32 / dome_sides as f32 * std::f32::consts::TAU;
+                    Vec3::new(centre.x + a.cos() * r, y, centre.y + a.sin() * r)
+                })
+                .collect()
+        })
+        .collect();
+    let mut dome = Mesh::default();
+    dome.loft(&dome_rings, false, true, Surf::Plain, 0.5);
+    dome.invert();
+    set.m(Layer::ConcreteDark).append(&dome);
+
+    // Armored concentric plate rings & 12 sweeping steel dome arch ribs.
+    for &(ry, rr) in &[(13.0f32, 92.6), (26.5, 87.4), (38.5, 79.0)] {
+        for i in 0..dome_sides {
+            let a0 = i as f32 / dome_sides as f32 * std::f32::consts::TAU;
+            let a1 = (i + 1) as f32 / dome_sides as f32 * std::f32::consts::TAU;
+            let p0 = Vec3::new(centre.x + a0.cos() * rr, ry, centre.y + a0.sin() * rr);
+            let p1 = Vec3::new(centre.x + a1.cos() * rr, ry, centre.y + a1.sin() * rr);
+            set.m(Layer::Steel).beam(p0, p1, 1.05, Surf::Plain);
+            if i % 2 == 0 && (ry - 26.5).abs() < 1.0 {
+                set.m(Layer::Amber).beam(
+                    p0 + Vec3::Y * 0.9,
+                    p1 + Vec3::Y * 0.9,
+                    0.22,
+                    Surf::Lamp,
+                );
+            }
+        }
+    }
+    for i in 0..12 {
+        let a = i as f32 / 12.0 * std::f32::consts::TAU;
+        let dir = Vec2::new(a.cos(), a.sin());
+        for w in dome_levels.windows(2) {
+            let p0 = Vec3::new(centre.x + dir.x * (w[0].1 - 1.5), w[0].0.max(0.0), centre.y + dir.y * (w[0].1 - 1.5));
+            let p1 = Vec3::new(centre.x + dir.x * (w[1].1 - 1.5), w[1].0, centre.y + dir.y * (w[1].1 - 1.5));
+            set.m(Layer::Steel).beam(p0, p1, 0.95, Surf::Plain);
+        }
+    }
+
+    // 2. Glowing sunlight-collector ceiling panels & armored optical light-wells.
+    for i in 0..12 {
+        let a = i as f32 / 12.0 * std::f32::consts::TAU + 0.13;
+        let p = centre + Vec2::new(a.cos(), a.sin()) * 25.5;
+        // Armored steel collector bezel framing each ceiling light-well.
+        set.m(Layer::Steel).cuboid(
+            Vec3::new(p.x - 4.8, c - 0.85, p.y - 4.8),
+            Vec3::new(p.x + 4.8, c - 0.05, p.y + 4.8),
+            Surf::Plain,
+            0.5,
+        );
+        set.m(Layer::ShaftGlow).cuboid(
+            Vec3::new(p.x - 3.9, c - 1.0, p.y - 3.9),
+            Vec3::new(p.x + 3.9, c - 0.75, p.y + 3.9),
+            Surf::Lamp,
+            0.5,
+        );
+    }
+    // Outer ring of upper-dome sunlight louver panels along the curved vault.
+    for i in 0..12 {
+        let a = i as f32 / 12.0 * std::f32::consts::TAU + 0.26;
+        let p = centre + Vec2::new(a.cos(), a.sin()) * 56.0;
+        set.m(Layer::ShaftGlow).cuboid(
+            Vec3::new(p.x - 3.2, c - 0.9, p.y - 3.2),
+            Vec3::new(p.x + 3.2, c - 0.35, p.y + 3.2),
+            Surf::Lamp,
+            0.5,
+        );
+    }
+    // Central hexagonal sunlight collector & armored housing directly above the NERV Pyramid.
+    set.m(Layer::Steel).cylinder(Vec3::new(centre.x, c - 1.1, centre.y), 12.0, 0.9, 6, Surf::Plain, 0.5);
+    set.m(Layer::ShaftGlow).cylinder(Vec3::new(centre.x, c - 1.25, centre.y), 10.2, 0.35, 6, Surf::Lamp, 0.5);
+
+    // 3. Hanging inverted Tokyo-3 stalactite buildings anchored to the ceiling vault.
     let mut sites: Vec<(Vec2, f32)> = Vec::new();
     for ring in 0..2 {
         let n = 14 + ring * 6;
-        let r = 40.0 + ring as f32 * 11.0;
+        let r = 34.0 + ring as f32 * 14.0;
         for i in 0..n {
-            let a = (i as f32 + 0.5 * ring as f32) / n as f32 * std::f32::consts::TAU;
+            let a = (i as f32 + 0.45 * ring as f32) / n as f32 * std::f32::consts::TAU;
             let p = centre + Vec2::new(a.cos(), a.sin()) * r;
-            if p.x < -8.0 && p.y < -4.0 {
+            // Keep the default overview camera's south-west foreground sightline open.
+            if p.x < centre.x - 10.0 && p.y < centre.y - 10.0 {
                 continue;
             }
-            sites.push((p, rng.range(11.0, 24.0)));
+            sites.push((p, rng.range(12.0, 26.0)));
         }
     }
-    for p in [Vec2::new(14.0, 36.0), Vec2::new(-14.0, 38.0), Vec2::new(30.0, 16.0), Vec2::new(-34.0, 20.0)] {
-        sites.push((p, rng.range(9.0, 13.0)));
+    for p in [
+        centre + Vec2::new(16.0, 22.0),
+        centre + Vec2::new(-14.0, 24.0),
+        centre + Vec2::new(24.0, -4.0),
+        centre + Vec2::new(-22.0, 8.0),
+    ] {
+        sites.push((p, rng.range(10.0, 15.0)));
     }
     for (p, h) in sites {
-        let (w, d) = (rng.range(3.2, 6.0), rng.range(3.2, 6.0));
+        let (w, d) = (rng.range(3.0, 5.8), rng.range(3.0, 5.8));
         let lot = Lot { x0: p.x - w * 0.5, z0: p.y - d * 0.5, x1: p.x + w * 0.5, z1: p.y + d * 0.5 };
+        // Armoured ceiling anchor collar where the inverted building mounts.
+        set.m(Layer::Steel).cuboid_faces(
+            Vec3::new(lot.x0 - 0.5, c - 1.4, lot.z0 - 0.5),
+            Vec3::new(lot.x1 + 0.5, c, lot.z1 + 0.5),
+            Surf::Plain,
+            0.5,
+            false,
+            true,
+        );
         let mut t = LayerSet::new();
         let style = pick_style(&mut rng, h);
         tower(&mut t, &mut rng, lot, h, style);
-        // The roof, soon the underside, is a lit panel.
-        t.m(Layer::Amber).cuboid(Vec3::new(lot.x0 + 0.1, h, lot.z0 + 0.1), Vec3::new(lot.x1 - 0.1, h + 0.12, lot.z1 - 0.1), Surf::Lamp, 0.5);
+        // Underside glowing panel on the inverted roof.
+        t.m(Layer::Amber).cuboid(
+            Vec3::new(lot.x0 + 0.15, h, lot.z0 + 0.15),
+            Vec3::new(lot.x1 - 0.15, h + 0.14, lot.z1 - 0.15),
+            Surf::Lamp,
+            0.5,
+        );
         for l in LAYERS {
             let mut m = t.get(l).clone();
             if m.is_empty() {
@@ -1058,20 +1371,89 @@ pub fn cavern() -> LayerSet {
             set.m(l).append(&m);
         }
     }
-    // Ceiling slab and lamp grid.
-    set.m(Layer::ConcreteDark).cuboid(Vec3::new(-110.0, c, -100.0), Vec3::new(110.0, c + 3.0, 120.0), Surf::Plain, 0.5);
-    for ix in -4..=4 {
-        for iz in -3..=5 {
-            let (x, z) = (ix as f32 * 14.0, iz as f32 * 14.0);
-            set.m(Layer::LightsWarm).cuboid(Vec3::new(x - 1.4, c - 0.12, z - 1.4), Vec3::new(x + 1.4, c, z + 1.4), Surf::Lamp, 0.5);
+
+    // 4. Subterranean lake, concrete shoreline embankment & forested parkland floor.
+    let lake_r = 41.0;
+    set.m(Layer::Water).cylinder(Vec3::new(centre.x, -0.65, centre.y), lake_r, 0.5, 24, Surf::Plain, 0.5);
+    // Terraced forest earth ring encircling the lake out to the dome wall.
+    let shore_in: Vec<Vec3> = (0..24)
+        .map(|i| {
+            let a = i as f32 / 24.0 * std::f32::consts::TAU;
+            Vec3::new(centre.x + a.cos() * lake_r, 0.25, centre.y + a.sin() * lake_r)
+        })
+        .collect();
+    let shore_mid: Vec<Vec3> = (0..24)
+        .map(|i| {
+            let a = i as f32 / 24.0 * std::f32::consts::TAU;
+            Vec3::new(centre.x + a.cos() * 64.0, 1.8, centre.y + a.sin() * 64.0)
+        })
+        .collect();
+    let shore_out: Vec<Vec3> = (0..24)
+        .map(|i| {
+            let a = i as f32 / 24.0 * std::f32::consts::TAU;
+            Vec3::new(centre.x + a.cos() * 96.0, 4.2, centre.y + a.sin() * 96.0)
+        })
+        .collect();
+    set.m(Layer::Forest).loft(&[shore_out, shore_mid, shore_in], false, false, Surf::Plain, 0.5);
+    // Concrete shoreline retaining ring.
+    for i in 0..24 {
+        let a0 = i as f32 / 24.0 * std::f32::consts::TAU;
+        let a1 = (i + 1) as f32 / 24.0 * std::f32::consts::TAU;
+        let p0 = Vec3::new(centre.x + a0.cos() * lake_r, 0.35, centre.y + a0.sin() * lake_r);
+        let p1 = Vec3::new(centre.x + a1.cos() * lake_r, 0.35, centre.y + a1.sin() * lake_r);
+        set.m(Layer::ConcreteWarm).beam(p0, p1, 0.55, Surf::Plain);
+    }
+    // Stylized procedural Geofront pine forest groves around the lake shore.
+    for i in 0..175 {
+        let a = (i as f32 * 2.399_963) + rng.range(-0.18, 0.18);
+        let r = rng.range(lake_r + 3.5, 84.0);
+        let p = centre + Vec2::new(a.cos(), a.sin()) * r;
+        // Keep the 4 causeway approaches clear of trees.
+        if (p.x - centre.x).abs() < 4.5 || (p.y - centre.y).abs() < 4.5 {
+            continue;
+        }
+        let ground_y = 0.25 + ((r - lake_r) / (96.0 - lake_r)).clamp(0.0, 1.0) * 3.8;
+        let th = rng.range(3.2, 6.4);
+        let tw = th * rng.range(0.32, 0.44);
+        let base = Vec3::new(p.x, ground_y, p.y);
+        set.m(Layer::Forest).spike(base + Vec3::Y * (th * 0.18), base + Vec3::Y * th, Vec3::X * tw, Vec3::Z * tw, Surf::Plain, 0.5);
+        set.m(Layer::Forest).spike(base + Vec3::Y * (th * 0.48), base + Vec3::Y * (th * 1.18), Vec3::X * (tw * 0.72), Vec3::Z * (tw * 0.72), Surf::Plain, 0.5);
+    }
+
+    // 5. NERV Pyramid HQ & radial lake causeways.
+    nerv_pyramid(&mut set, centre);
+
+    // 6. Three towering vertical Eva launch shafts connecting to the surface
+    //    pop-up towers, plus an inclined catapult rail spur from the Pyramid.
+    let shaft_positions = [
+        centre + Vec2::new(26.0, 22.0),
+        centre + Vec2::new(-24.0, 24.0),
+        centre + Vec2::new(28.0, -16.0),
+    ];
+    for sp in shaft_positions {
+        eva_launch_shaft(&mut set, sp, c);
+    }
+    // Inclined Eva catapult rail spur linking NERV HQ directly into the east launch shaft.
+    let cat_a = Vec3::new(centre.x + 12.5, 1.1, centre.y + 8.5);
+    let cat_b = Vec3::new(shaft_positions[0].x - 1.5, 5.2, shaft_positions[0].y - 1.2);
+    let cat_perp = Vec3::new(-(cat_b.z - cat_a.z), 0.0, cat_b.x - cat_a.x).normalize() * 0.85;
+    for side in [-1.0f32, 1.0] {
+        set.m(Layer::Steel).beam(cat_a + cat_perp * side, cat_b + cat_perp * side, 0.24, Surf::Plain);
+        set.m(Layer::LightsCyan).beam(
+            cat_a + cat_perp * (side * 0.55) + Vec3::Y * 0.25,
+            cat_b + cat_perp * (side * 0.55) + Vec3::Y * 0.25,
+            0.09,
+            Surf::Lamp,
+        );
+    }
+    for k in 0..8 {
+        let p = cat_a.lerp(cat_b, k as f32 / 7.0);
+        set.m(Layer::Steel).beam(p - cat_perp * 1.1, p + cat_perp * 1.1, 0.16, Surf::Plain);
+        if k % 2 == 0 {
+            set.m(Layer::Amber).cuboid(p - Vec3::splat(0.16), p + Vec3::splat(0.16), Surf::Lamp, 0.5);
         }
     }
-    // Rock wall ring and floor.
-    let mut wall = Mesh::default();
-    wall.cylinder(Vec3::new(centre.x, -8.0, centre.y), 92.0, c + 8.0, 28, Surf::Plain, 0.5);
-    wall.invert();
-    set.m(Layer::ConcreteDark).append(&wall);
-    set.m(Layer::Ground).cuboid(Vec3::new(-100.0, -6.0, -90.0), Vec3::new(100.0, -0.35, 110.0), Surf::Plain, 0.5);
+
     set
 }
 
@@ -1240,6 +1622,21 @@ mod tests {
                     assert!(!inside, "geometry on the street at {:?}", v.pos);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn cavern_is_sane() {
+        let c = cavern();
+        let tris = c.triangle_count();
+        assert!(tris > 5_000 && tris < 80_000, "cavern triangle count out of range: {tris}");
+        assert!(!c.get(Layer::Pyramid).is_empty(), "missing NERV pyramid");
+        assert!(!c.get(Layer::Water).is_empty(), "missing Geofront lake");
+        assert!(!c.get(Layer::Forest).is_empty(), "missing Geofront forest");
+        assert!(!c.get(Layer::ShaftGlow).is_empty(), "missing ceiling collectors / light shafts");
+        for (_, m) in c.layers() {
+            assert!(m.indices.iter().all(|&i| (i as usize) < m.verts.len()));
+            assert!(m.verts.iter().all(|v| v.pos.is_finite() && v.normal.is_finite()));
         }
     }
 

@@ -309,7 +309,6 @@ impl Arena {
                 }
             }
             ViewMode::CityUnderground => {
-                stage_handles.extend(spawn_underground_facility(engine));
                 stage_handles.push(skyline::spawn_cavern(engine));
             }
         }
@@ -582,22 +581,19 @@ impl Arena {
 
         match self.kind {
             ViewMode::CityUnderground => {
-                // Hangar, halls and rooms, plus two warm washes from the
-                // ceiling-hung towers over the hangar and the command room.
+                // Warm sunlight-collector key pouring down from the ceiling vault onto NERV HQ.
+                push(&mut lights, [4.0, 42.0, 12.0], [1.0, 0.88, 0.66], 2800.0, 95.0);
+                // Cool subterranean cavern fill over the forest shoreline & lake.
+                push(&mut lights, [-28.0, 26.0, -20.0], [0.55, 0.80, 1.0], 1400.0, 85.0);
+                // Warm amber industrial accents at the NERV Pyramid apex & Eva launch shafts.
                 for pos in [
-                    [0.0, 3.2, 0.0],
-                    [0.0, 3.0, 14.0],
-                    [0.0, 3.0, 28.0],
-                    [20.0, 3.0, 0.0],
-                    [-20.0, 3.0, 0.0],
-                    [0.0, 2.4, -10.0],
+                    [4.0, 21.0, 12.0],
+                    [30.0, 18.0, 34.0],
+                    [-20.0, 18.0, 36.0],
+                    [32.0, 18.0, -4.0],
                 ] {
-                    push(&mut lights, pos, [1.0, 0.6, 0.28], 85.0, 15.0);
+                    push(&mut lights, pos, [1.0, 0.64, 0.28], 750.0, 42.0);
                 }
-                push(&mut lights, [0.0, 16.0, 6.0], [1.0, 0.55, 0.22], 3200.0, 30.0);
-                // Cool key over the central hangar: a pale blue rim against
-                // the amber so the base reads clearly in the murk.
-                push(&mut lights, [-9.0, 13.0, -9.0], [0.6, 0.8, 1.0], 5200.0, 36.0);
             }
             ViewMode::CitySurface | ViewMode::Battle => {
                 // Warm sodium + cool neon accents. Budget: 2 sodium + 1 neon
@@ -1562,39 +1558,6 @@ fn spawn_surface_roads(
 
 /// Modular Geofront: pieces abut on edges, never share floor area (avoids Z-fight).
 ///
-/// Kenney Space Kit extents (XZ):
-/// - room-large 20×20, room-small 12×12, corridor 4×4, corridor-wide 8×8,
-///   intersection 4×4, gate 4.2×1.4
-fn spawn_underground_facility(engine: &mut blade_engine::Engine) -> Vec<blade_engine::ObjectHandle> {
-    let mut handles = Vec::new();
-    // Hangar at origin occupies x,z ∈ [-10, 10]
-    let placements: &[(&str, [f32; 3], f32)] = &[
-        ("models/space/room-large.glb", [0.0, 0.0, 0.0], 1.0),
-        // North spine: hangar z=10 → wide corridor 8 tall, center z=14
-        ("models/space/corridor-wide.glb", [0.0, 0.0, 14.0], 1.0),
-        // z=18 → intersection 4, center z=20
-        ("models/space/corridor-intersection.glb", [0.0, 0.0, 20.0], 1.0),
-        // z=22 → command room-small 12, center z=28
-        ("models/space/room-small.glb", [0.0, 0.0, 28.0], 1.0),
-        // East spur: hangar x=10 → corridor 4, center x=12
-        ("models/space/corridor.glb", [12.0, 0.0, 0.0], 1.0),
-        ("models/space/room-small.glb", [20.0, 0.0, 0.0], 1.0),
-        // West spur
-        ("models/space/corridor.glb", [-12.0, 0.0, 0.0], 1.0),
-        ("models/space/room-small.glb", [-20.0, 0.0, 0.0], 1.0),
-        // South airlock: hangar z=-10, gate depth 1.4, center z=-10.7
-        ("models/space/gate.glb", [0.0, 0.0, -10.7], 1.0),
-        ("models/space/gate-door.glb", [0.05, 0.0, -11.35], 1.0),
-        // Side stair well east of north hall, outside hangar/room footprints
-        ("models/space/stairs.glb", [16.0, 0.0, 14.0], 1.0),
-        ("models/space/corridor-corner.glb", [12.0, 0.0, 14.0], 1.0),
-    ];
-    for (i, (path, pos, scale)) in placements.iter().enumerate() {
-        handles.push(add_static(engine, format!("ug-{i}"), path, *pos, *scale));
-    }
-    handles
-}
-
 /// color_tint alpha marking an Angel for the shader overlay.
 const ANGEL_TAG: f32 = 0.5;
 
@@ -2185,8 +2148,8 @@ pub fn combat_rig(
 }
 
 /// Geofront overview: low enough to see the ceiling-hung towers.
-const UG_EYE: Vec3 = Vec3::new(-27.0, 12.5, -23.0);
-const UG_FOCUS: Vec3 = Vec3::new(3.0, 4.0, 10.0);
+const UG_EYE: Vec3 = Vec3::new(-42.0, 17.5, -36.0);
+const UG_FOCUS: Vec3 = Vec3::new(4.0, 14.5, 12.0);
 
 /// Elevated city overview cameras — also used to seed FlyCam.
 pub fn city_camera(mode: ViewMode) -> blade_engine::FrameCamera {
