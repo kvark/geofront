@@ -654,23 +654,28 @@ fn raster_fs(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> 
         // warm dust veil that grows with height (and a little with distance)
         // makes them read as far overhead. Floor stays clear.
         let high = smoothstep(14.0, 42.0, wp.y);
-        let overhead = high * mix(0.34, 0.68, smoothstep(18.0, 85.0, dist));
+        // Hanging towers sit within ~55 m of the cavern centre; the dome
+        // walls and ribs are beyond 66 m. Keep the towers' haze and thin it
+        // on the outer dome and the ceiling cap so the rock stays readable.
+        let dome_r = length(wp.xz - vec2<f32>(4.0, 12.0));
+        let dome = max(smoothstep(58.0, 64.0, dome_r), select(0.0, 1.0, wp.y > 47.95));
+        let overhead = high * mix(0.34, 0.68, smoothstep(18.0, 85.0, dist)) * mix(1.0, 0.25, dome);
         color = mix(color, vec3<f32>(0.48, 0.36, 0.24), overhead);
         // Lake: the water layer is the only cavern surface this smooth.
-        // Calm water mirrors the warm ceiling: a green body that lifts
-        // toward gold at grazing angles, with slow ripple bands.
+        // Calm teal-blue water lifts toward lighter blue at grazing angles,
+        // with slow ripple bands. Extra blue offsets the warm cavern grade.
         let lake = select(0.0, 1.0, draw_params.material.z < 0.12 && n.y > 0.7 && wp.y < 1.5);
         let ndv = clamp(dot(n, v), 0.0, 1.0);
         let fres = pow(1.0 - ndv, 1.6);
         let ripple = 0.5 + 0.5 * sin(wp.x * 0.42 + wp.z * 0.19) * sin(wp.z * 0.33 - wp.x * 0.11);
         let band = smoothstep(0.35, 0.8, ripple);
-        let deep = vec3<f32>(0.10, 0.46, 0.22);
-        let sunlit = vec3<f32>(0.62, 0.70, 0.28);
+        let deep = vec3<f32>(0.025, 0.30, 0.65);
+        let sunlit = vec3<f32>(0.08, 0.52, 1.05);
         let water_refl = mix(deep, sunlit, clamp(fres * 0.85 + band * 0.35, 0.0, 1.0));
         color = mix(color, water_refl, lake * 0.78);
         let half_v = normalize(v + l);
         let glint = pow(max(dot(n, half_v), 0.0), 18.0);
-        color += lake * (0.08 + 0.55 * glint) * band * vec3<f32>(0.55, 0.62, 0.22);
+        color += lake * (0.08 + 0.55 * glint) * band * vec3<f32>(0.08, 0.48, 0.72);
     } else {
         color = mix(color, fog_col, fog_amt);
     }
