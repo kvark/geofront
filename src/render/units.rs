@@ -62,7 +62,7 @@ fn kick_part(kind: UnitKind, limb: usize) -> (usize, Quat) {
 
 thread_local! {
     // GPU models outlive the Arena (view switches respawn it).
-    static CACHE: RefCell<HashMap<UnitKind, std::rc::Rc<Cached>>> = RefCell::new(HashMap::new());
+    static CACHE: RefCell<HashMap<(UnitKind, u32), std::rc::Rc<Cached>>> = RefCell::new(HashMap::new());
 }
 
 pub fn kind_for(mech: &Mech) -> UnitKind {
@@ -78,12 +78,12 @@ pub fn kind_for(mech: &Mech) -> UnitKind {
     }
 }
 
-fn cached(engine: &mut blade_engine::Engine, kind: UnitKind) -> std::rc::Rc<Cached> {
+fn cached(engine: &mut blade_engine::Engine, kind: UnitKind, scale: f32) -> std::rc::Rc<Cached> {
     CACHE.with(|c| {
         c.borrow_mut()
-            .entry(kind)
+            .entry((kind, scale.to_bits()))
             .or_insert_with(|| {
-                let rig = pu::build(kind);
+                let rig = if (scale - 1.0).abs() < 1e-4 { pu::build(kind) } else { pu::build_scaled(kind, scale) };
                 log::info!("Unit {}: {} parts, {} triangles", kind.name(), rig.parts.len(), rig.triangle_count());
                 let models = rig
                     .parts
@@ -124,6 +124,7 @@ fn transform(m: Mat4) -> blade_engine::Transform {
 
 pub struct UnitRig {
     kind: UnitKind,
+    scale: f32,
     handles: Vec<blade_engine::ObjectHandle>,
     shape: std::rc::Rc<Cached>,
     world: Vec<Mat4>,
@@ -138,13 +139,17 @@ pub struct UnitRig {
 
 impl UnitRig {
     pub fn spawn(engine: &mut blade_engine::Engine, kind: UnitKind, name: &str, pos: Vec3, yaw: f32) -> Self {
-        let shape = cached(engine, kind);
+        Self::spawn_scaled(engine, kind, name, pos, yaw, 1.0)
+    }
+
+    pub fn spawn_scaled(engine: &mut blade_engine::Engine, kind: UnitKind, name: &str, pos: Vec3, yaw: f32, scale: f32) -> Self {
+        let shape = cached(engine, kind, scale);
         let handles = shape
             .models
             .iter()
             .map(|&model| engine.add_object_with_model(name, model, transform(Mat4::from_translation(pos)), blade_engine::DynamicInput::SetPosition))
             .collect();
-        let mut rig = Self { kind, handles, shape, world: Vec::new(), extra: Vec::new(), hidden: Vec::new(), lost: [false; 5], kick: [0.0; 5] };
+        let mut rig = Self { kind, handles, shape, scale, world: Vec::new(), extra: Vec::new(), hidden: Vec::new(), lost: [false; 5], kick: [0.0; 5] };
         rig.update(engine, pos, yaw, &Anim::default());
         rig
     }
@@ -180,7 +185,7 @@ impl UnitRig {
             let local = Mat4::from_translation(self.shape.offsets[i]) * Mat4::from_quat(self.shape.rests[i] * pose.rots[i] * extra[i]);
             let m = match self.shape.parents[i] {
                 Some(p) => world[p] * local,
-                None => root * Mat4::from_translation(Vec3::Y * pose.dy) * Mat4::from_quat(Quat::from_rotation_x(pose.pitch)) * local,
+                None => root * Mat4::from_translation(Vec3::Y * pose.dy * self.scale) * Mat4::from_quat(Quat::from_rotation_x(pose.pitch)) * local,
             };
             world.push(m);
             let shown = if hidden[i] { Mat4::from_translation(Vec3::new(0.0, -500.0, 0.0)) } else { m };

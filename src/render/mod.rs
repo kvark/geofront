@@ -1,6 +1,7 @@
 //! Battle stage + city overview: Kenney road tiles, Space Kit underground,
 //! Procedural Eva mechs and Angels (src/procgen/units.rs), street/hangar lights.
 
+mod cavern_life;
 mod cross_frame;
 mod fx;
 mod skyline;
@@ -286,6 +287,8 @@ pub struct Arena {
     fx: fx::Fx,
     /// Cars crawling the avenues (surface and battle views).
     traffic: Option<traffic::Traffic>,
+    /// Causeway vehicles and the launch-shaft Eva (underground view only).
+    life: Option<cavern_life::CavernLife>,
 }
 
 impl Arena {
@@ -329,6 +332,7 @@ impl Arena {
             at_field_break: HashMap::new(),
             core_pulse: HashMap::new(),
             light_handles: Vec::new(),
+            life: (mode == ViewMode::CityUnderground).then(|| cavern_life::CavernLife::spawn(engine)),
         }
     }
 
@@ -346,6 +350,9 @@ impl Arena {
         self.fx.clear(engine);
         if let Some(mut t) = self.traffic.take() {
             t.clear(engine);
+        }
+        if let Some(mut life) = self.life.take() {
+            life.clear(engine);
         }
         for h in self.stage_handles.drain(..) {
             engine.remove_object(h);
@@ -768,6 +775,9 @@ impl Arena {
         if let Some(t) = self.traffic.as_mut() {
             let (blockers, hot) = traffic::inputs(mission, &self.visuals, &self.impact_flashes, self.kind == ViewMode::Battle);
             t.tick(engine, dt, &blockers, &hot);
+        }
+        if let Some(life) = self.life.as_mut() {
+            life.tick(engine, dt);
         }
         if self.kind != ViewMode::Battle {
             return;
