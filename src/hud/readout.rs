@@ -26,6 +26,8 @@ struct Pop {
     count: u32,
     delay: f32,
     age: f32,
+    /// AT Field absorb or shatter: park the stamp off the octagon.
+    clear_field: bool,
 }
 
 struct Card {
@@ -120,6 +122,11 @@ impl Readouts {
         }
         let text = if destroyed { String::new() } else { text };
         self.push_pop(world, text, stamps, col, crit || core || destroyed, destroyed);
+        if !destroyed && (absorbed || field_broke) {
+            if let Some(pop) = self.pops.last_mut() {
+                pop.clear_field = true;
+            }
+        }
         let (head, head_col) = if destroyed {
             // The bold world stamp says DESTROYED; the card stays terse.
             ("KILL", RED)
@@ -165,7 +172,7 @@ impl Readouts {
             _ => false,
         };
         if !merged {
-            self.pops.push(Pop { world, text, stamps, col, big, count: 1, delay: 0.38, age: 0.0 });
+            self.pops.push(Pop { world, text, stamps, col, big, count: 1, delay: 0.38, age: 0.0, clear_field: false });
         }
     }
 
@@ -283,6 +290,13 @@ impl Readouts {
         }
         if corner {
             pos = Pos2::new(view.min.x + half + 18.0 * s, view.min.y + above + 18.0 * s);
+        } else if pop.clear_field {
+            // The shatter octagon sits on the target. Park BLOCKED / AT FIELD
+            // BREAK at the upper right of the battle view, clear of it.
+            pos = Pos2::new(
+                (view.max.x - half - 16.0 * s).max(view.min.x + half),
+                (view.min.y + above + 28.0 * s).min(bottom.max(view.min.y + above)),
+            );
         }
         let col = with_alpha(pop.col, fade);
         // Hard drop shadow, then the number.

@@ -327,7 +327,7 @@ fn build_models(engine: &mut blade_engine::Engine) -> Vec<ModelHandle> {
     let mut m = Mesh::default();
     let mut rng = Rng::new(0xb17);
     let pts: Vec<Vec3> = (0..8)
-        .map(|_| Vec3::new(rng.range(-1.0, 1.0), rng.range(-0.8, 0.8), rng.range(-1.0, 1.0)) * 0.48)
+        .map(|_| Vec3::new(rng.range(-1.0, 1.0), rng.range(-0.8, 0.8), rng.range(-1.0, 1.0)) * 1.15)
         .collect();
     m.convex(&pts, Surf::Plain, 0.3);
     add(engine, "fx-rubble", matte([0.78, 0.70, 0.60], 0.86), m);
@@ -529,14 +529,130 @@ impl Fx {
         self.emit(p);
     }
 
+
+/// Default battle camera, used only to decide whether a facade is on screen.
+const BATTLE_EYE: Vec3 = Vec3::new(-2.0, 3.4, 9.0);
+const BATTLE_FOCUS: Vec3 = Vec3::new(7.0, 1.5, 7.0);
+const BATTLE_FOV: f32 = 1.1;
+
+/// Screen position in the 1280x800 battle frame, or None if behind the camera.
+fn battle_screen(p: Vec3) -> Option<(f32, f32)> {
+    let fwd = (Self::BATTLE_FOCUS - Self::BATTLE_EYE).normalize_or_zero();
+    let right = fwd.cross(Vec3::Y).normalize_or_zero();
+    let up = right.cross(fwd);
+    let d = p - Self::BATTLE_EYE;
+    let depth = d.dot(fwd);
+    if depth < 0.5 {
+        return None;
+    }
+    let half = (Self::BATTLE_FOV * 0.5).tan();
+    let aspect = 1280.0 / 800.0;
+    let x = d.dot(right) / depth / (half * aspect);
+    let y = d.dot(up) / depth / half;
+    Some(((x + 1.0) * 0.5 * 1280.0, (1.0 - y) * 0.5 * 800.0))
+}
+
+/// On the battle view and left of the side HUD.
+fn facade_on_camera(p: Vec3) -> bool {
+    let Some((x, y)) = Self::battle_screen(p) else {
+        return false;
+    };
+    (36.0..700.0).contains(&x) && (70.0..640.0).contains(&y)
+}
+
+/// Far enough from the frame edge and the top readouts that a dust plume reads.
+fn facade_reads(p: Vec3) -> bool {
+    let Some((x, y)) = Self::battle_screen(p) else {
+        return false;
+    };
+    (150.0..660.0).contains(&x) && (120.0..580.0).contains(&y)
+}
+
+/// The collateral facade if the battle camera sees it, otherwise the nearest
+/// visible building edge. `into` points from that facade into the street.
+fn debris_anchor(facade: Vec3, evas: &[Vec3]) -> (Vec3, Vec3) {
+    let (lo, hi) = crate::procgen::skyline::street_bounds(0.0);
+    let south = facade.z < (lo.y + hi.y) * 0.5;
+    let into = if south { Vec3::Z } else { Vec3::NEG_Z };
+    // Burn sites sit inside the canyon block, behind the street face.
+    // Stand the burst just into the street so the facade does not hide it.
+    let mut at = facade;
+    at.z = if south { lo.y + 1.1 } else { hi.y - 1.1 };
+    let mut throw = into;
+    if !Self::facade_reads(at) {
+        let mut best = None;
+        let mut best_d = f32::MAX;
+        // Far street wall (south, -Z) and the east wall, both of which the
+        // battle camera can see.
+        for i in 0..18 {
+            let u = i as f32 / 17.0;
+            let far = Vec3::new(lo.x + 6.0 + u * (hi.x - lo.x - 6.5), facade.y.clamp(2.4, 3.8), lo.y + 1.1);
+            let east = Vec3::new(hi.x - 1.1, facade.y.clamp(2.4, 3.8), lo.y + 0.4 + u * 8.0);
+            for (cand, dir) in [(far, Vec3::Z), (east, Vec3::NEG_X)] {
+                if !Self::facade_reads(cand) {
+                    continue;
+                }
+                let mut d = cand.distance(facade);
+                // Prefer an edge that is not standing in front of an Eva.
+                if let Some((cx, cy)) = Self::battle_screen(cand) {
+                    for e in evas {
+                        if let Some((ex, ey)) = Self::battle_screen(*e + Vec3::Y * 1.6) {
+                            let dx = cx - ex;
+                            let dy = cy - ey;
+                            if dx * dx + dy * dy < 90.0 * 90.0 {
+                                d += 40.0;
+                            }
+                        }
+                    }
+                }
+                if d < best_d {
+                    best_d = d;
+                    best = Some((cand, dir));
+                }
+            }
+        }
+        if let Some((cand, dir)) = best {
+            at = cand;
+            throw = dir;
+        }
+    }
+    // Keep the plume off the Evas: slide along the facade if it lands on one,
+    // but never off the visible building edge.
+    for _ in 0..4 {
+        let Some((cx, _)) = Self::battle_screen(at + Vec3::Y * 2.0) else { break };
+        let mut shift = 0.0;
+        for e in evas {
+            let Some((ex, _)) = Self::battle_screen(*e + Vec3::Y * 1.8) else { continue };
+            if (cx - ex).abs() < 70.0 {
+                shift += if cx >= ex { 1.6 } else { -1.6 };
+            }
+        }
+        if shift == 0.0 {
+            break;
+        }
+        let along = if throw.z.abs() > 0.5 { Vec3::X } else { Vec3::Z };
+        let next = at + along * shift;
+        if !Self::facade_on_camera(next) {
+            let back = at - along * shift;
+            if Self::facade_on_camera(back) {
+                at = back;
+            }
+            break;
+        }
+        at = next;
+    }
+    at.y = at.y.clamp(2.2, 3.8);
+    (at, throw)
+}
+
     /// Debris and a dust plume off a damaged facade, thrown into the street.
-    fn facade_burst(&mut self, at: Vec3) {
+    fn facade_burst(&mut self, at: Vec3, into: Vec3) {
         for _ in 0..8 {
             let r = &mut self.rng;
             let p = Particle {
                 kind: Kind::Chunk,
-                pos: at + Vec3::new(r.range(-1.6, 1.6), r.range(0.2, 1.8), r.range(-1.2, 1.2)),
-                vel: Vec3::Z * r.range(0.6, 1.8) + Vec3::new(r.range(-2.6, 2.6), r.range(3.2, 5.6), r.range(-2.2, 2.2)),
+                pos: at + into * r.range(0.3, 1.2) + Vec3::new(r.range(-0.9, 0.9), r.range(0.2, 1.5), r.range(-0.7, 0.7)),
+                vel: into * r.range(0.6, 1.6) + Vec3::new(r.range(-1.6, 1.6), r.range(4.2, 6.4), r.range(-1.2, 1.2)),
                 rot: Quat::from_rotation_y(r.range(0.0, 6.0)),
                 spin: Vec3::new(r.range(-8.0, 8.0), r.range(-8.0, 8.0), r.range(-8.0, 8.0)),
                 age: 0.0,
@@ -547,15 +663,16 @@ impl Fx {
             self.emit(p);
         }
         for lift_i in 0..10 {
-            let lift = lift_i as f32 * 0.38;
-            self.puff(at + Vec3::Y * (0.4 + lift) + Vec3::X * 0.4, 1.1, 1.0);
+            let lift = lift_i as f32 * 0.22;
+            self.puff(at + into * 0.8 + Vec3::Y * (0.1 + lift) + Vec3::X * 0.3, 0.45, 1.0);
             if let Some(p) = self.parts.last_mut() {
                 if p.kind == Kind::Puff {
                     p.tint[1] = 2.0;
+                    p.size = 2;
                 }
             }
         }
-        log::info!("FX: building debris at {:.1}s", self.t);
+        log::info!("FX: building debris at {:.1}s ({:.1}, {:.1}, {:.1})", self.t, at.x, at.y, at.z);
     }
 
     fn flame(&mut self, at: Vec3) {
@@ -763,7 +880,13 @@ impl Fx {
                     p.vel *= (-0.35 * dt).exp();
                     p.pos += p.vel * dt;
                     p.rot = (Quat::from_scaled_axis(p.spin * dt) * p.rot).normalize();
-                    p.size = if k > 0.86 { 2 } else { ((k * 5.0) as usize).min(3) };
+                    p.size = if p.tint[1] > 1.5 {
+                        3
+                    } else if k > 0.86 {
+                        2
+                    } else {
+                        ((k * 5.0) as usize).min(3)
+                    };
                 }
                 Kind::Flame => {
                     p.pos += p.vel * dt;
@@ -780,7 +903,9 @@ impl Fx {
                     let c = [p.tint[0] * f, p.tint[1] * f * (1.0 - 0.5 * k), p.tint[2] * f * (1.0 - k), FX_TAG];
                     self.place(engine, Shape::Spark, p.pos, rot, c);
                 }
-                Kind::Chunk if p.size >= 2 => self.place(engine, Shape::Rubble, p.pos, p.rot, [1.0, 1.0, 1.0, 1.0]),
+                Kind::Chunk if p.size >= 2 => {
+                    self.place(engine, Shape::Rubble, p.pos, p.rot, [1.0, 1.0, 1.0, 1.0])
+                }
                 Kind::Chunk => self.place(engine, Shape::Chunk(p.size), p.pos, p.rot, [1.0, 1.0, 1.0, 1.0]),
                 Kind::Puff => {
                     // Wisps: soft in, long fade out, darker near the fire.
@@ -1014,20 +1139,19 @@ impl Fx {
             let y = 3.0 + (n as f32 * 0.53).fract() * 5.0;
             let pos = Vec3::new(x, y, z);
             self.burn_sites.push((pos, 0.0));
-            // The canyon facades sit at the edge of the battle camera, so the
-            // burst is staged on the street beside the fight, where it reads.
-            let mut c = Vec3::ZERO;
-            let mut nvis = 0.0;
+            // Burst on the collateral facade this burn site belongs to. If
+            // that wall is off the battle camera, use the nearest visible
+            // building edge, and keep the plume off the Evas.
+            let mut evas = [Vec3::ZERO; 8];
+            let mut n_eva = 0usize;
             for v in visuals.values() {
-                c += v.pos;
-                nvis += 1.0;
+                if n_eva < evas.len() {
+                    evas[n_eva] = v.pos;
+                    n_eva += 1;
+                }
             }
-            let face = if nvis > 0.0 {
-                c / nvis + Vec3::new(2.4, 0.6, 1.6)
-            } else {
-                Vec3::new(x, y.max(2.2), lo.y - 1.6)
-            };
-            self.facade_burst(face);
+            let (face, into) = Self::debris_anchor(pos, &evas[..n_eva]);
+            self.facade_burst(face, into);
         }
 
         for i in 0..self.burn_sites.len() {
@@ -1174,6 +1298,23 @@ mod tests {
     fn shatter_outlives_an_absorbed_field() {
         assert!(field_life(true) > field_life(false));
         assert!(field_life(false) > 0.5);
+    }
+
+    #[test]
+    fn off_camera_collateral_moves_to_a_visible_building_edge() {
+        let (lo, hi) = crate::procgen::skyline::street_bounds(0.0);
+        let hidden = Vec3::new(5.65, 5.95, hi.y + 1.6);
+        assert!(!Fx::facade_on_camera(hidden));
+        let (at, _) = Fx::debris_anchor(hidden, &[]);
+        assert!(Fx::facade_on_camera(at), "relocated burst {at:?} should be on camera");
+        let visible = Vec3::new(15.1, 3.3, lo.y - 1.6);
+        let street = Vec3::new(visible.x, visible.y, lo.y + 1.1);
+        assert!(Fx::facade_on_camera(street));
+        let (kept, into) = Fx::debris_anchor(visible, &[]);
+        assert!((kept - street).length() < 0.01, "kept {kept:?} street {street:?}");
+        assert!(into.z > 0.5);
+        // The burst stays on the street side of the facade, not inside the block.
+        assert!(kept.z > lo.y);
     }
 
     #[test]
