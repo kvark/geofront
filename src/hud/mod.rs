@@ -62,6 +62,7 @@ pub struct Magi {
     pointer: Option<Pos2>,
     limb_label: &'static str,
     plan: feel::PlannedMove,
+    magi_hover: Option<glam::IVec2>,
     plan_selected: Option<u32>,
 }
 
@@ -99,6 +100,7 @@ impl Magi {
             pointer: None,
             limb_label: "TORSO",
             plan: feel::PlannedMove::default(),
+            magi_hover: None,
             plan_selected: None,
         }
     }
@@ -300,6 +302,10 @@ impl Magi {
                 _ => feel::PlanHover::Ignore,
             }
         };
+        self.magi_hover = match &hover {
+            feel::PlanHover::Tile(cell) => *cell,
+            feel::PlanHover::Ignore => None,
+        };
         self.plan.update(mission, player, self.pointer, hover, dt);
 
         let args = (mission, screen, view_rect, player, enemy, limb, angels, s);
@@ -323,8 +329,9 @@ impl Magi {
             // The panel has nothing to say during a kill (it would sit on
             // RESOLUTION PENDING): hide it until the cross is gone.
             if !self.cross_up {
-                let votes = votes(mission, player, enemy, limb, &self.plan);
-                self.magi_panel(painter, view_rect, &votes, mission, s);
+                let target = magi_target(mission, enemy, self.magi_hover);
+                let votes = votes(mission, player, target, limb, &self.plan);
+                self.magi_panel(painter, view_rect, &votes, mission, target, s);
             }
         }
         if let Some(m) = mission.mech(player) {
@@ -578,12 +585,12 @@ impl Magi {
         }
     }
 
-    fn magi_panel(&self, p: &Painter, view: Rect, votes: &[Vote; 3], mission: &Mission, s: f32) {
+    fn magi_panel(&self, p: &Painter, view: Rect, votes: &[Vote; 3], mission: &Mission, target: u32, s: f32) {
         let bw = 82.0 * s;
         let bh = 40.0 * s;
         let gap = 4.0 * s;
         let origin = view.min + Vec2::new(10.0, 10.0) * s;
-        let outer = Rect::from_min_size(origin, Vec2::new(bw * 2.0 + gap * 3.0 + 26.0 * s, bh * 2.0 + 56.0 * s));
+        let outer = Rect::from_min_size(origin, Vec2::new(bw * 2.0 + gap * 3.0 + 26.0 * s, bh * 2.0 + 71.0 * s));
         frame(p, octagon(outer, 10.0 * s), INK, st(1.2, AMBER_DIM));
         condensed(p, outer.min + Vec2::new(10.0 * s, 4.0 * s), Align2::LEFT_TOP, "MAGI  SYSTEM", 13.0 * s, 0.78, 1, AMBER);
         p.text(
@@ -634,6 +641,13 @@ impl Magi {
             (format!("ATTACK DENIED  {yes}/3"), RED)
         };
         condensed(p, Pos2::new(cx, res_y), Align2::CENTER_TOP, &txt, 14.0 * s, 0.76, 1, col);
+        p.text(
+            Pos2::new(cx, res_y + 19.0 * s),
+            Align2::CENTER_TOP,
+            magi_target_name(mission, target),
+            FontId::monospace(10.0 * s),
+            AMBER,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -781,7 +795,27 @@ fn tag_text(mission: &Mission, m: &Mech) -> (String, String) {
     }
 }
 
-/// MAGI verdict on "selected unit attacks selected target at limb".
+/// Display target for MAGI: a hovered living Angel, otherwise the selected target.
+fn magi_target(mission: &Mission, selected: u32, hover: Option<glam::IVec2>) -> u32 {
+    hover
+        .and_then(|cell| {
+            mission
+                .living_mechs(Team::Enemy)
+                .find(|m| m.alien.is_some() && m.position == cell)
+                .map(|m| m.id)
+        })
+        .unwrap_or(selected)
+}
+
+fn magi_target_name(mission: &Mission, target: u32) -> String {
+    mission
+        .mech(target)
+        .filter(|m| !m.destroyed)
+        .map(|m| format!("TARGET  {}", m.name.to_uppercase()))
+        .unwrap_or_else(|| "TARGET  --".to_string())
+}
+
+/// MAGI verdict on the selected unit attacking the displayed target at limb.
 /// MELCHIOR weighs reach, BALTHASAR the pilot, CASPER the expected effect.
 /// Read-only: uses the same strike outcome and stand as the attack card.
 fn votes(mission: &Mission, player: u32, enemy: u32, limb: LimbKind, plan: &feel::PlannedMove) -> [Vote; 3] {
