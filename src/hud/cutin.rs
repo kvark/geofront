@@ -28,6 +28,8 @@ struct Card {
     pilot: String,
     pilot_id: u32,
     mech_id: u32,
+    attacker: u32,
+    target: u32,
 }
 
 pub struct CutIn {
@@ -62,6 +64,8 @@ impl CutIn {
                 pilot: String::new(),
                 pilot_id: 0,
                 mech_id: a.id,
+                attacker: a.id,
+                target: t.id,
             },
             None => {
                 let dist = Grid::manhattan(a.position, t.position);
@@ -91,6 +95,8 @@ impl CutIn {
                     pilot: name,
                     pilot_id: a.pilot_id.unwrap_or(0),
                     mech_id: a.id,
+                    attacker: a.id,
+                    target: t.id,
                 }
             }
         };
@@ -115,6 +121,17 @@ impl CutIn {
         let k = (u / 0.22).min(1.0).min((1.0 - u) / 0.2).clamp(0.0, 1.0);
         let k = k * k * (3.0 - 2.0 * k);
         if self.card.as_ref().is_some_and(|c| c.angel.is_some()) { 0.6 * k } else { k }
+    }
+
+
+    /// Angel cut-in on screen, with the attacker and target ids.
+    pub fn angel_strike(&self) -> Option<(u32, u32, f32)> {
+        let card = self.card.as_ref()?;
+        card.angel?;
+        if self.t >= self.dur {
+            return None;
+        }
+        Some((card.attacker, card.target, self.t))
     }
 
     /// Seconds until the running cut-in is gone.

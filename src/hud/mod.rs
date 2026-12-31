@@ -296,6 +296,11 @@ impl Magi {
             self.emergency_strip(painter, view_rect, s);
         }
         self.cutin.show(painter, view_rect, s, self.art.as_ref());
+        // Angel wind-up starts with the cut-in, which covers the top of the
+        // view. Echo the warning on top of that art and in the live strip.
+        if let Some((attacker, target, age)) = self.cutin.angel_strike() {
+            self.telegraph_echo(painter, mission, screen, view_rect, attacker, target, age, s);
+        }
         let unit = mission.mech(player);
         let project = |w: Vec3| self.project(screen, w);
         // Numbers, stamps and the card wait until the full-frame beat ends.
@@ -321,6 +326,64 @@ impl Magi {
         }
         self.phases.show_wipe(painter, view_rect, s);
         self.phases.show_result(painter, view_rect, s, mission, self.art.as_ref());
+    }
+
+
+    /// Warning marker drawn over an Angel cut-in, so the wind-up reads while
+    /// the close-up covers the ground chevrons.
+    fn telegraph_echo(&self, p: &Painter, mission: &Mission, screen: Rect, view: Rect, attacker: u32, target: u32, age: f32, s: f32) {
+        let pulse = 0.65 + 0.35 * (age * 14.0).sin().abs();
+        let col = Color32::from_rgba_unmultiplied(255, 92, 48, (230.0 * pulse) as u8);
+        let ink = Color32::from_rgba_unmultiplied(20, 4, 2, (200.0 * pulse) as u8);
+        // Split close-up occupies the top ~58%. Put the marker on that art.
+        let mark = Pos2::new(view.min.x + view.width() * 0.22, view.min.y + view.height() * 0.46);
+        for i in 0..3 {
+            let x = mark.x + i as f32 * 28.0 * s;
+            let tip = Pos2::new(x + 18.0 * s, mark.y);
+            let pts = vec![
+                tip,
+                Pos2::new(x, mark.y - 12.0 * s),
+                Pos2::new(x + 7.0 * s, mark.y),
+                Pos2::new(x, mark.y + 12.0 * s),
+            ];
+            p.add(egui::Shape::convex_polygon(pts, col, st(1.4 * s, ink)));
+        }
+        p.text(Pos2::new(mark.x, mark.y + 18.0 * s), Align2::LEFT_TOP, "WIND-UP", FontId::proportional(16.0 * s), col);
+
+        // Live strip under the split: chevrons from the Angel toward the target.
+        let (Some(a), Some(t)) = (mission.mech(attacker), mission.mech(target)) else {
+            return;
+        };
+        let from = cell_to_world(a.position) + Vec3::Y * 0.2;
+        let to = cell_to_world(t.position) + Vec3::Y * 0.2;
+        let strip_top = view.min.y + view.height() * 0.64;
+        let strip_bot = view.max.y - 120.0 * s;
+        let Some(mut a2) = self.project(screen, from) else { return };
+        let Some(mut b2) = self.project(screen, to) else { return };
+        a2.y = a2.y.clamp(strip_top, strip_bot.max(strip_top));
+        b2.y = b2.y.clamp(strip_top, strip_bot.max(strip_top));
+        a2.x = a2.x.clamp(view.min.x + 24.0 * s, view.max.x - 24.0 * s);
+        b2.x = b2.x.clamp(view.min.x + 24.0 * s, view.max.x - 24.0 * s);
+        let d = b2 - a2;
+        let len = d.length();
+        if len < 8.0 {
+            return;
+        }
+        let dir = d / len;
+        let side = Vec2::new(-dir.y, dir.x);
+        let n = ((len / (36.0 * s)).floor() as usize).clamp(2, 6);
+        for i in 0..n {
+            let u = (i as f32 + 0.6) / (n as f32 + 0.2);
+            let c = a2 + dir * (len * u);
+            let tip = c + dir * 14.0 * s;
+            let pts = vec![
+                tip,
+                c - dir * 8.0 * s + side * 11.0 * s,
+                c - dir * 2.0 * s,
+                c - dir * 8.0 * s - side * 11.0 * s,
+            ];
+            p.add(egui::Shape::convex_polygon(pts, col, st(1.6 * s, ink)));
+        }
     }
 
     /// Project a world point to screen points (full window, since the 3D
