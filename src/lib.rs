@@ -792,6 +792,34 @@ impl Game {
         self.keys.look_dy = 0.0;
         self.keys.wheel = 0.0;
 
+        // Snapshot this frame's camera only for a pending debris burst. The
+        // preview does not advance the camera smoother a second time.
+        if self.arena.needs_debris_camera(&self.mission) {
+            let size = self.window.inner_size();
+            let w = size.width.max(1) as f32;
+            let aspect = w / size.height.max(1) as f32;
+            let cam = if self.fly.piloted {
+                self.launch_or_fly()
+            } else {
+                self.cam_smoother.clone().step(
+                    &self.mission,
+                    self.selected_player,
+                    self.selected_enemy,
+                    self.impact_timer,
+                    self.arena.camera_punch(),
+                    render::CamView {
+                        aspect,
+                        hud_frac: (360.0 * self.window.scale_factor() as f32 / w).clamp(0.0, 0.5),
+                        push_in: self.magi.push_in(),
+                        cross: self.arena.cross_pos(),
+                        cross_age: self.arena.cross_age(),
+                    },
+                    dt,
+                )
+            };
+            let hud_frac = (360.0 * self.egui_state.egui_ctx().pixels_per_point() / w).clamp(0.0, 0.8);
+            self.arena.set_debris_camera(&cam, aspect, hud_frac);
+        }
         self.arena
             .tick(&mut self.engine, &self.mission, self.selected_player, dt);
         self.arena.sync_lights(&mut self.engine, &self.mission);

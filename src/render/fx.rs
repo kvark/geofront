@@ -103,11 +103,21 @@ enum Shape {
     Shard,
     /// Ground warning chevron laid from an Angel toward its target.
     Warn,
-    /// Large facade rubble chunk.
-    Rubble,
+    /// Large facade rubble chunk, sized by distance from the live camera.
+    Rubble(usize),
+    /// Expanding screen-door dust on a damaged facade.
+    FacadeDust(usize),
 }
 
-const POOLS: usize = 39;
+const POOLS: usize = 51;
+const FACADE_SCALE: [f32; 3] = [1.0, 1.3, 1.6];
+/// Bounding radii of the pooled facade-dust meshes, from small to large.
+const FACADE_DUST_R: [f32; 10] = [0.18, 0.25, 0.34, 0.44, 0.56, 0.70, 0.86, 1.04, 1.25, 1.48];
+const FACADE_DUST_MAX: [f32; 3] = [0.86, 1.15, 1.48];
+const FACADE_DUST_SECS: f32 = 1.5;
+/// Bottom of the upper HUD band, in normalized 800-high screen coordinates.
+const DUST_HUD_BOTTOM: f32 = 228.0;
+const FACADE_RUBBLE_R: [f32; 3] = [0.42, 0.55, 0.70];
 
 fn pool_of(s: Shape) -> usize {
     match s {
@@ -130,8 +140,18 @@ fn pool_of(s: Shape) -> usize {
         Shape::Panel => 35,
         Shape::Shard => 36,
         Shape::Warn => 37,
-        Shape::Rubble => 38,
+        Shape::Rubble(i) => 38 + i,
+        Shape::FacadeDust(i) => 41 + i,
     }
+}
+
+/// Grow a facade puff monotonically with its age, up to the size chosen at spawn.
+fn facade_dust_size(max: usize, k: f32) -> usize {
+    let radius = FACADE_DUST_R[max] * (0.50 + 0.50 * k.clamp(0.0, 1.0));
+    (0..=max)
+        .rev()
+        .find(|&i| FACADE_DUST_R[i] <= radius + 0.0001)
+        .unwrap_or(0)
 }
 
 fn glow(e: [f32; 3]) -> MatSpec {
@@ -324,13 +344,31 @@ fn build_models(engine: &mut blade_engine::Engine) -> Vec<ModelHandle> {
         m.tri([chev[0], chev[4], chev[5]], n, Surf::Lamp, 0.5);
     }
     add(engine, "fx-warn", glow([3.4, 0.75, 0.22]), m);
-    let mut m = Mesh::default();
     let mut rng = Rng::new(0xb17);
-    let pts: Vec<Vec3> = (0..8)
-        .map(|_| Vec3::new(rng.range(-1.0, 1.0), rng.range(-0.8, 0.8), rng.range(-1.0, 1.0)) * 1.15)
+    let rubble: Vec<Vec3> = (0..8)
+        .map(|_| Vec3::new(rng.range(-1.0, 1.0), rng.range(-0.8, 0.8), rng.range(-1.0, 1.0)))
         .collect();
-    m.convex(&pts, Surf::Plain, 0.3);
-    add(engine, "fx-rubble", matte([0.78, 0.70, 0.60], 0.86), m);
+    for (i, r) in FACADE_RUBBLE_R.iter().enumerate() {
+        let mut m = Mesh::default();
+        let pts: Vec<Vec3> = rubble.iter().map(|p| *p * *r).collect();
+        m.convex(&pts, Surf::Plain, 0.3);
+        add(engine, &format!("fx-rubble-{i}"), MatSpec {
+            color: [0.85, 0.62, 0.39, 1.0], metalness: 0.0, roughness: 0.86,
+            emissive: [0.60, 0.38, 0.19],
+        }, m);
+    }
+    for (i, r) in FACADE_DUST_R.iter().enumerate() {
+        let mut m = Mesh::default();
+        for (offset, radius) in [
+            (Vec3::ZERO, 0.78),
+            (Vec3::new(-0.48, -0.12, 0.0), 0.55),
+            (Vec3::new(0.46, -0.08, 0.08), 0.57),
+            (Vec3::new(0.08, 0.42, -0.05), 0.56),
+        ] {
+            m.sphere(offset * *r, radius * *r, 4, 8, Surf::Lamp, 0.5);
+        }
+        add(engine, &format!("fx-facade-dust-{i}"), glow([1.0, 1.0, 1.0]), m);
+    }
     out
 }
 
@@ -421,10 +459,115 @@ pub struct Fx {
     units: HashMap<u32, UnitState>,
     burn_sites: Vec<(Vec3, f32)>,
     city_seen: f32,
+    camera: Option<DebrisCamera>,
     beacons: Vec<(Vec3, f32)>,
     big_beacons: bool,
     rng: Rng,
     t: f32,
+}
+
+/// Live camera snapshot, taken only when a collateral burst is about to spawn.
+#[derive(Clone, Copy)]
+struct DebrisCamera {
+    eye: Vec3,
+    fwd: Vec3,
+    right: Vec3,
+    up: Vec3,
+    half: f32,
+    aspect: f32,
+    /// Right edge of the scene, in normalized 1280-wide coordinates.
+    limit: f32,
+}
+
+impl DebrisCamera {
+    fn new(cam: &blade_engine::FrameCamera, aspect: f32, hud_frac: f32) -> Self {
+        let o = cam.transform.orientation;
+        let q = Quat::from_xyzw(o.v.x, o.v.y, o.v.z, o.s);
+        Self {
+            eye: Vec3::from(cam.transform.position),
+            fwd: q * -Vec3::Z,
+            right: q * Vec3::X,
+            up: q * Vec3::Y,
+            half: (cam.fov_y * 0.5).tan(),
+            aspect,
+            limit: 1280.0 * (1.0 - hud_frac),
+        }
+    }
+
+    fn screen(&self, p: Vec3) -> Option<(f32, f32)> {
+        let d = p - self.eye;
+        let depth = d.dot(self.fwd);
+        if depth < 0.5 {
+            return None;
+        }
+        let x = d.dot(self.right) / depth / (self.half * self.aspect);
+        let y = d.dot(self.up) / depth / self.half;
+        Some(((x + 1.0) * 0.5 * 1280.0, (1.0 - y) * 0.5 * 800.0))
+    }
+
+    fn pixels(&self, p: Vec3, radius: f32) -> f32 {
+        let depth = (p - self.eye).dot(self.fwd).max(0.5);
+        radius / depth / self.half * 400.0
+    }
+
+    /// Largest radius around p that stays below the upper HUD band.
+    /// The boundary is a plane through the camera.
+    fn dust_room(&self, p: Vec3) -> f32 {
+        let c = 1.0 - 2.0 * DUST_HUD_BOTTOM / 800.0;
+        let n = self.up - self.fwd * (c * self.half);
+        -(p - self.eye).dot(n) / n.length().max(f32::EPSILON)
+    }
+
+    /// Base, plume height and final puff radius, capped once at spawn.
+    fn dust_plume(&self, at: Vec3, into: Vec3, level: usize) -> (Vec3, f32, f32) {
+        let mut base = at + into * 0.20;
+        let desired = 2.6 * FACADE_SCALE[level];
+        let mut radius = FACADE_DUST_MAX[level];
+        // Lower the cloud when the impact leaves too little room below the HUD.
+        while base.y > 1.2 && self.dust_room(base) < radius * 2.5 {
+            base.y = (base.y - 0.2).max(1.2);
+        }
+        let room = self.dust_room(base).max(0.0);
+        radius = radius.min(room * 0.65);
+        let (mut lo, mut hi) = (0.0, desired);
+        let top_room = radius * 0.75;
+        if self.dust_room(base + Vec3::Y * desired) >= top_room {
+            lo = desired;
+        } else {
+            for _ in 0..12 {
+                let mid = (lo + hi) * 0.5;
+                if self.dust_room(base + Vec3::Y * mid) >= top_room {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+        }
+        (base, lo, radius)
+    }
+
+    /// Whether a dust sphere covers a fighter from this camera.
+    fn dust_covers_fighter(&self, p: Vec3, radius: f32, e: Vec3) -> bool {
+        let depth = (p - self.eye).dot(self.fwd);
+        let body_depth = (e + Vec3::Y * 2.2 - self.eye).dot(self.fwd);
+        // A fighter in front of the dust keeps its silhouette.
+        if depth - radius > body_depth + 1.2 {
+            return false;
+        }
+        let Some((x, y)) = self.screen(p) else { return false; };
+        let (Some((ex, head)), Some((_, feet))) =
+            (self.screen(e + Vec3::Y * 5.0), self.screen(e)) else { return false; };
+        let half_w = self.pixels(e + Vec3::Y * 2.2, 1.35);
+        let dx = ((x - ex).abs() - half_w).max(0.0);
+        let dy = (head.min(feet) - y).max(y - feet.max(head)).max(0.0);
+        let pr = self.pixels(p, radius) * 1.15;
+        dx * dx + dy * dy < pr * pr
+    }
+
+    fn level(&self, p: Vec3) -> usize {
+        let depth = (p - self.eye).dot(self.fwd) * self.half / (1.1f32 * 0.5).tan();
+        if depth < 11.0 { 0 } else if depth < 15.0 { 1 } else { 2 }
+    }
 }
 
 impl Fx {
@@ -456,6 +599,7 @@ impl Fx {
             units: HashMap::new(),
             burn_sites: Vec::new(),
             city_seen: -1.0,
+            camera: None,
             beacons,
             big_beacons,
             rng: Rng::new(0x1eaf),
@@ -530,149 +674,164 @@ impl Fx {
     }
 
 
-/// Default battle camera, used only to decide whether a facade is on screen.
-const BATTLE_EYE: Vec3 = Vec3::new(-2.0, 3.4, 9.0);
-const BATTLE_FOCUS: Vec3 = Vec3::new(7.0, 1.5, 7.0);
-const BATTLE_FOV: f32 = 1.1;
+    /// The collateral facade if the live camera sees it, otherwise the nearest
+    /// visible building edge. Evaluated once, when the burst spawns.
+    fn debris_anchor(cam: &DebrisCamera, facade: Vec3, evas: &[Vec3]) -> (Vec3, Vec3) {
+        let (lo, hi) = crate::procgen::skyline::street_bounds(0.0);
+        let south = facade.z < (lo.y + hi.y) * 0.5;
+        let mut original = facade;
+        original.y = facade.y.clamp(1.8, 2.3);
+        original.z = if south { lo.y + 1.5 } else { hi.y - 1.5 };
+        let original_dir = if south { Vec3::Z } else { Vec3::NEG_Z };
 
-/// Screen position in the 1280x800 battle frame, or None if behind the camera.
-fn battle_screen(p: Vec3) -> Option<(f32, f32)> {
-    let fwd = (Self::BATTLE_FOCUS - Self::BATTLE_EYE).normalize_or_zero();
-    let right = fwd.cross(Vec3::Y).normalize_or_zero();
-    let up = right.cross(fwd);
-    let d = p - Self::BATTLE_EYE;
-    let depth = d.dot(fwd);
-    if depth < 0.5 {
-        return None;
-    }
-    let half = (Self::BATTLE_FOV * 0.5).tan();
-    let aspect = 1280.0 / 800.0;
-    let x = d.dot(right) / depth / (half * aspect);
-    let y = d.dot(up) / depth / half;
-    Some(((x + 1.0) * 0.5 * 1280.0, (1.0 - y) * 0.5 * 800.0))
-}
-
-/// On the battle view and left of the side HUD.
-fn facade_on_camera(p: Vec3) -> bool {
-    let Some((x, y)) = Self::battle_screen(p) else {
-        return false;
-    };
-    (36.0..700.0).contains(&x) && (70.0..640.0).contains(&y)
-}
-
-/// Far enough from the frame edge and the top readouts that a dust plume reads.
-fn facade_reads(p: Vec3) -> bool {
-    let Some((x, y)) = Self::battle_screen(p) else {
-        return false;
-    };
-    (150.0..660.0).contains(&x) && (120.0..580.0).contains(&y)
-}
-
-/// The collateral facade if the battle camera sees it, otherwise the nearest
-/// visible building edge. `into` points from that facade into the street.
-fn debris_anchor(facade: Vec3, evas: &[Vec3]) -> (Vec3, Vec3) {
-    let (lo, hi) = crate::procgen::skyline::street_bounds(0.0);
-    let south = facade.z < (lo.y + hi.y) * 0.5;
-    let into = if south { Vec3::Z } else { Vec3::NEG_Z };
-    // Burn sites sit inside the canyon block, behind the street face.
-    // Stand the burst just into the street so the facade does not hide it.
-    let mut at = facade;
-    at.z = if south { lo.y + 1.1 } else { hi.y - 1.1 };
-    let mut throw = into;
-    if !Self::facade_reads(at) {
-        let mut best = None;
-        let mut best_d = f32::MAX;
-        // Far street wall (south, -Z) and the east wall, both of which the
-        // battle camera can see.
-        for i in 0..18 {
-            let u = i as f32 / 17.0;
-            let far = Vec3::new(lo.x + 6.0 + u * (hi.x - lo.x - 6.5), facade.y.clamp(2.4, 3.8), lo.y + 1.1);
-            let east = Vec3::new(hi.x - 1.1, facade.y.clamp(2.4, 3.8), lo.y + 0.4 + u * 8.0);
-            for (cand, dir) in [(far, Vec3::Z), (east, Vec3::NEG_X)] {
-                if !Self::facade_reads(cand) {
-                    continue;
-                }
-                let mut d = cand.distance(facade);
-                // Prefer an edge that is not standing in front of an Eva.
-                if let Some((cx, cy)) = Self::battle_screen(cand) {
-                    for e in evas {
-                        if let Some((ex, ey)) = Self::battle_screen(*e + Vec3::Y * 1.6) {
-                            let dx = cx - ex;
-                            let dy = cy - ey;
-                            if dx * dx + dy * dy < 90.0 * 90.0 {
-                                d += 40.0;
-                            }
-                        }
+        let mut best = (original, original_dir);
+        let mut best_score = f32::MAX;
+        let mut consider = |cand: Vec3, dir: Vec3, keep: bool| {
+            // Both long canyon walls carry tall towers. The east end is an
+            // open boulevard, so it is not a fallback facade.
+            if (cam.eye - cand).dot(dir) <= 0.0 {
+                return;
+            }
+            let level = cam.level(cand);
+            let (base, height, radius) = cam.dust_plume(cand, dir, level);
+            let along = Vec3::new(dir.z, 0.0, -dir.x);
+            let mut score = cand.distance(facade) + if keep { 0.0 } else { 3.0 };
+            // Prefer a place where a capped plume still has room to show.
+            score += (1.0 - radius / FACADE_DUST_MAX[level]) * 60.0;
+            let spread = [
+                base,
+                base + Vec3::Y * height,
+                base - along * radius * 1.45,
+                base + along * radius * 1.45,
+            ];
+            for p in spread {
+                let Some((x, y)) = cam.screen(p) else {
+                    return;
+                };
+                let pr = cam.pixels(p, radius);
+                let left = 20.0 + pr * 1.05;
+                let right = cam.limit - 20.0 - pr * 1.05;
+                let outside = (left - x).max(0.0) + (x - right).max(0.0)
+                    + (DUST_HUD_BOTTOM + pr - y).max(0.0) + (y - 620.0).max(0.0);
+                score += outside * 0.8;
+                for e in evas {
+                    let depth = (p - cam.eye).dot(cam.fwd);
+                    let body_depth = (*e + Vec3::Y * 2.2 - cam.eye).dot(cam.fwd);
+                    let (Some((ex, head)), Some((_, feet))) =
+                        (cam.screen(*e + Vec3::Y * 5.0), cam.screen(*e)) else { continue };
+                    let half_w = cam.pixels(*e + Vec3::Y * 2.2, 1.25);
+                    let dx = ((x - ex).abs() - half_w).max(0.0);
+                    let dy = (head - y).max(y - feet).max(0.0);
+                    if dx * dx + dy * dy < (pr * 0.9).powi(2) {
+                        // Dust behind a fighter does not cover its silhouette.
+                        score += if depth < body_depth + radius { 180.0 } else { 8.0 };
                     }
                 }
-                if d < best_d {
-                    best_d = d;
-                    best = Some((cand, dir));
-                }
             }
+            // A side wall close to the camera overwhelms the frame. Prefer
+            // background facades, where the whole burst and fighters stay visible.
+            let depth = (cand - cam.eye).dot(cam.fwd);
+            score += (15.0 - depth).max(0.0) * 5.0;
+            // Prefer a facade comfortably inside the scene over one at its edge.
+            if let Some((x, _)) = cam.screen(cand) {
+                score += (cam.limit * 0.5 - x).abs() * 0.008;
+            }
+            if score < best_score {
+                best_score = score;
+                best = (cand, dir);
+            }
+        };
+        consider(original, original_dir, true);
+        for i in 0..25 {
+            let x = lo.x + 3.0 + i as f32 / 24.0 * (hi.x - lo.x - 4.0);
+            let y = facade.y.clamp(1.8, 2.3);
+            consider(Vec3::new(x, y, lo.y + 1.5), Vec3::Z, false);
+            consider(Vec3::new(x, y, hi.y - 1.5), Vec3::NEG_Z, false);
         }
-        if let Some((cand, dir)) = best {
-            at = cand;
-            throw = dir;
+        best
+    }
+
+    /// Make room for a facade effect if ambient smoke filled the particle pool.
+    fn reserve_facade(&mut self) {
+        if self.parts.len() >= MAX_PARTICLES {
+            if let Some(i) = self.parts.iter().position(|p| p.kind == Kind::Puff && p.tint[1] <= 1.5) {
+                self.parts.swap_remove(i);
+            }
         }
     }
-    // Keep the plume off the Evas: slide along the facade if it lands on one,
-    // but never off the visible building edge.
-    for _ in 0..4 {
-        let Some((cx, _)) = Self::battle_screen(at + Vec3::Y * 2.0) else { break };
-        let mut shift = 0.0;
-        for e in evas {
-            let Some((ex, _)) = Self::battle_screen(*e + Vec3::Y * 1.8) else { continue };
-            if (cx - ex).abs() < 70.0 {
-                shift += if cx >= ex { 1.6 } else { -1.6 };
-            }
-        }
-        if shift == 0.0 {
-            break;
-        }
-        let along = if throw.z.abs() > 0.5 { Vec3::X } else { Vec3::Z };
-        let next = at + along * shift;
-        if !Self::facade_on_camera(next) {
-            let back = at - along * shift;
-            if Self::facade_on_camera(back) {
-                at = back;
-            }
-            break;
-        }
-        at = next;
-    }
-    at.y = at.y.clamp(2.2, 3.8);
-    (at, throw)
-}
 
     /// Debris and a dust plume off a damaged facade, thrown into the street.
-    fn facade_burst(&mut self, at: Vec3, into: Vec3) {
-        for _ in 0..8 {
+    fn facade_burst(&mut self, at: Vec3, into: Vec3, level: usize, cam: &DebrisCamera, evas: &[Vec3]) {
+        let scale = FACADE_SCALE[level];
+        // Spread along the wall rather than throwing dust toward the fighters.
+        let along = Vec3::new(into.z, 0.0, -into.x);
+        let (base, height, radius) = cam.dust_plume(at, into, level);
+        for i in 0..10 {
+            self.reserve_facade();
             let r = &mut self.rng;
+            let side = if i % 2 == 0 { -1.0 } else { 1.0 };
             let p = Particle {
                 kind: Kind::Chunk,
-                pos: at + into * r.range(0.3, 1.2) + Vec3::new(r.range(-0.9, 0.9), r.range(0.2, 1.5), r.range(-0.7, 0.7)),
-                vel: into * r.range(0.6, 1.6) + Vec3::new(r.range(-1.6, 1.6), r.range(4.2, 6.4), r.range(-1.2, 1.2)),
+                pos: Vec3::new(at.x, base.y, at.z) + into * r.range(0.7, 1.1)
+                    + along * (side * r.range(0.5, 1.6) * scale)
+                    + Vec3::Y * r.range(0.0, 0.4 + height * 0.6),
+                vel: into * r.range(0.1, 0.25)
+                    + along * (side * r.range(0.35, 0.9) * scale)
+                    + Vec3::Y * r.range(0.6, 1.5),
                 rot: Quat::from_rotation_y(r.range(0.0, 6.0)),
-                spin: Vec3::new(r.range(-8.0, 8.0), r.range(-8.0, 8.0), r.range(-8.0, 8.0)),
+                spin: Vec3::new(r.range(-5.0, 5.0), r.range(-5.0, 5.0), r.range(-5.0, 5.0)),
                 age: 0.0,
-                life: r.range(3.6, 4.8),
-                size: 2,
+                life: r.range(4.2, 5.2),
+                size: 2 + level,
                 tint: [1.0; 3],
             };
             self.emit(p);
         }
-        for lift_i in 0..10 {
-            let lift = lift_i as f32 * 0.22;
-            self.puff(at + into * 0.8 + Vec3::Y * (0.1 + lift) + Vec3::X * 0.3, 0.45, 1.0);
-            if let Some(p) = self.parts.last_mut() {
-                if p.kind == Kind::Puff {
-                    p.tint[1] = 2.0;
-                    p.size = 2;
+        // (lateral spread, fraction of the plume height)
+        const FAN: [(f32, f32); 12] = [
+            (0.0, 0.25),
+            (-0.55, 0.15), (0.55, 0.20),
+            (-0.25, 0.65), (0.30, 0.70),
+            (-1.05, 0.35), (1.05, 0.40),
+            (0.0, 1.00),
+            (-0.65, 0.85), (0.70, 0.85),
+            (-1.45, 0.10), (1.45, 0.15),
+        ];
+        for (i, (lateral, vertical)) in FAN.into_iter().enumerate() {
+            let start = base + along * (lateral * radius * 0.30) + Vec3::Y * (vertical * height * 0.30);
+            let end = base + along * (lateral * radius * 1.05) + Vec3::Y * (vertical * height);
+            // Fit the entire straight trajectory below the HUD and clear of
+            // the Evas. Puffs grow through pooled meshes up to this limit.
+            let room = cam.dust_room(start).min(cam.dust_room(end));
+            let limit = radius.min(room);
+            let mut chosen = FACADE_DUST_R.iter().rposition(|r| *r <= limit);
+            while let Some(idx) = chosen {
+                let r = FACADE_DUST_R[idx];
+                let clear = [0.0, 0.25, 0.5, 0.75, 1.0].into_iter().all(|t| {
+                    let p = start.lerp(end, t);
+                    evas.iter().all(|e| !cam.dust_covers_fighter(p, r, *e))
+                });
+                if clear {
+                    break;
                 }
+                chosen = idx.checked_sub(1);
             }
+            let Some(idx) = chosen else { continue; };
+            self.reserve_facade();
+            let shade = if i % 3 == 0 { 0.80 } else { 1.0 };
+            self.emit(Particle {
+                kind: Kind::Puff,
+                pos: start,
+                vel: (end - start) / FACADE_DUST_SECS,
+                rot: Quat::IDENTITY,
+                spin: Vec3::ZERO,
+                age: 0.0,
+                life: FACADE_DUST_SECS,
+                size: idx,
+                tint: [shade, 2.0, 0.0],
+            });
         }
-        log::info!("FX: building debris at {:.1}s ({:.1}, {:.1}, {:.1})", self.t, at.x, at.y, at.z);
+        log::info!("FX: building debris at {:.1}s ({:.1}, {:.1}, {:.1}), size {}", self.t, at.x, at.y, at.z, level);
     }
 
     fn flame(&mut self, at: Vec3) {
@@ -861,10 +1020,10 @@ fn debris_anchor(facade: Vec3, evas: &[Vec3]) -> (Vec3, Vec3) {
                     }
                 }
                 Kind::Chunk => {
-                    p.vel.y -= 14.0 * dt;
+                    p.vel.y -= if p.size >= 2 { 6.0 } else { 14.0 } * dt;
                     p.pos += p.vel * dt;
                     p.rot = (Quat::from_scaled_axis(p.spin * dt) * p.rot).normalize();
-                    let radius = if p.size >= 2 { 0.72 } else { CHUNK_R[p.size] };
+                    let radius = if p.size >= 2 { FACADE_RUBBLE_R[p.size - 2] * 0.5 } else { CHUNK_R[p.size] };
                     let floor = radius * 0.6 - if k > 0.8 { (k - 0.8) * 2.0 } else { 0.0 };
                     if p.pos.y < floor {
                         p.pos.y = floor;
@@ -876,17 +1035,15 @@ fn debris_anchor(facade: Vec3, evas: &[Vec3]) -> (Vec3, Vec3) {
                         }
                     }
                 }
+                Kind::Puff if p.tint[1] > 1.5 => {
+                    // Straight, time-based billow over the path checked at spawn.
+                    p.pos += p.vel * dt;
+                }
                 Kind::Puff => {
                     p.vel *= (-0.35 * dt).exp();
                     p.pos += p.vel * dt;
                     p.rot = (Quat::from_scaled_axis(p.spin * dt) * p.rot).normalize();
-                    p.size = if p.tint[1] > 1.5 {
-                        3
-                    } else if k > 0.86 {
-                        2
-                    } else {
-                        ((k * 5.0) as usize).min(3)
-                    };
+                    p.size = if k > 0.86 { 2 } else { ((k * 5.0) as usize).min(3) };
                 }
                 Kind::Flame => {
                     p.pos += p.vel * dt;
@@ -904,7 +1061,7 @@ fn debris_anchor(facade: Vec3, evas: &[Vec3]) -> (Vec3, Vec3) {
                     self.place(engine, Shape::Spark, p.pos, rot, c);
                 }
                 Kind::Chunk if p.size >= 2 => {
-                    self.place(engine, Shape::Rubble, p.pos, p.rot, [1.0, 1.0, 1.0, 1.0])
+                    self.place(engine, Shape::Rubble(p.size - 2), p.pos, p.rot, [1.0, 1.0, 1.0, 1.0])
                 }
                 Kind::Chunk => self.place(engine, Shape::Chunk(p.size), p.pos, p.rot, [1.0, 1.0, 1.0, 1.0]),
                 Kind::Puff => {
@@ -912,8 +1069,13 @@ fn debris_anchor(facade: Vec3, evas: &[Vec3]) -> (Vec3, Vec3) {
                     let g = 0.55 + 0.5 * p.tint[0] + 0.5 * k;
                     let opacity = 0.62 * (1.0 - k).powf(1.4) * (k * 9.0).min(1.0);
                     if p.tint[1] > 1.5 {
-                        // Building dust: pale and dense enough to read as a plume.
-                        self.place(engine, Shape::Puff(p.size), p.pos, p.rot, [2.4 * (1.0 - 0.25 * k), 2.2 * (1.0 - 0.25 * k), 1.9 * (1.0 - 0.25 * k), FX_SAT_TAG]);
+                        // Grey concrete dust, translucent from the first frame
+                        // and thinning out as each puff expands.
+                        let size = facade_dust_size(p.size, k);
+                        let opacity = 0.70 * (1.0 - k);
+                        let shade = p.tint[0];
+                        self.place(engine, Shape::FacadeDust(size), p.pos, p.rot,
+                            [shade, shade, shade, 2.0 + opacity]);
                     } else {
                         self.place(engine, Shape::Puff(p.size), p.pos, p.rot, [g * 1.04, g, g * 0.98, 2.0 + opacity]);
                     }
@@ -1121,6 +1283,14 @@ fn debris_anchor(facade: Vec3, evas: &[Vec3]) -> (Vec3, Vec3) {
         }
     }
 
+    pub fn needs_debris_camera(&self, mission: &Mission) -> bool {
+        self.city_seen >= 0.0 && mission.city_hp < self.city_seen - 0.5 && self.burn_sites.len() < 5
+    }
+
+    pub fn set_debris_camera(&mut self, cam: &blade_engine::FrameCamera, aspect: f32, hud_frac: f32) {
+        self.camera = Some(DebrisCamera::new(cam, aspect, hud_frac));
+    }
+
     fn tick_units(&mut self, engine: &mut blade_engine::Engine, mission: &Mission, visuals: &mut HashMap<u32, MechVisual>, warm: bool, dt: f32) {
         // Collateral damage: each lost point of city protection lights a
         // facade fire along the canyon walls (capped).
@@ -1150,8 +1320,10 @@ fn debris_anchor(facade: Vec3, evas: &[Vec3]) -> (Vec3, Vec3) {
                     n_eva += 1;
                 }
             }
-            let (face, into) = Self::debris_anchor(pos, &evas[..n_eva]);
-            self.facade_burst(face, into);
+            if let Some(cam) = self.camera {
+                let (face, into) = Self::debris_anchor(&cam, pos, &evas[..n_eva]);
+                self.facade_burst(face, into, cam.level(face), &cam, &evas[..n_eva]);
+            }
         }
 
         for i in 0..self.burn_sites.len() {
@@ -1288,7 +1460,9 @@ mod tests {
             .chain([Shape::CrossCore, Shape::Flash])
             .chain((0..2).map(Shape::CrossHalo))
             .chain([Shape::CrossShaft, Shape::CrossEdge])
-            .chain([Shape::EvaBeam, Shape::Panel, Shape::Shard, Shape::Warn, Shape::Rubble])
+            .chain([Shape::EvaBeam, Shape::Panel, Shape::Shard, Shape::Warn])
+            .chain((0..3).map(Shape::Rubble))
+            .chain((0..FACADE_DUST_R.len()).map(Shape::FacadeDust))
             .collect();
         let idx: Vec<usize> = shapes.iter().map(|&s| pool_of(s)).collect();
         assert_eq!(idx, (0..POOLS).collect::<Vec<_>>());
@@ -1301,20 +1475,89 @@ mod tests {
     }
 
     #[test]
-    fn off_camera_collateral_moves_to_a_visible_building_edge() {
+    fn collateral_bursts_follow_the_live_camera() {
         let (lo, hi) = crate::procgen::skyline::street_bounds(0.0);
-        let hidden = Vec3::new(5.65, 5.95, hi.y + 1.6);
-        assert!(!Fx::facade_on_camera(hidden));
-        let (at, _) = Fx::debris_anchor(hidden, &[]);
-        assert!(Fx::facade_on_camera(at), "relocated burst {at:?} should be on camera");
-        let visible = Vec3::new(15.1, 3.3, lo.y - 1.6);
-        let street = Vec3::new(visible.x, visible.y, lo.y + 1.1);
-        assert!(Fx::facade_on_camera(street));
-        let (kept, into) = Fx::debris_anchor(visible, &[]);
-        assert!((kept - street).length() < 0.01, "kept {kept:?} street {street:?}");
-        assert!(into.z > 0.5);
-        // The burst stays on the street side of the facade, not inside the block.
-        assert!(kept.z > lo.y);
+        let left_cam = super::super::frame_camera(Vec3::new(3.0, 4.5, 16.0), Vec3::new(3.0, 4.5, 0.0), 0.6, 0.0);
+        let right_cam = super::super::frame_camera(Vec3::new(13.0, 4.5, 16.0), Vec3::new(13.0, 4.5, 0.0), 0.6, 0.0);
+        let left = DebrisCamera::new(&left_cam, 1.6, 0.0);
+        let right = DebrisCamera::new(&right_cam, 1.6, 0.0);
+        let hidden = Vec3::new(13.0, 2.2, lo.y - 1.6);
+        let visible = Vec3::new(3.0, 2.2, lo.y - 1.6);
+        let street = Vec3::new(visible.x, visible.y, lo.y + 1.5);
+        assert_eq!(Fx::debris_anchor(&left, visible, &[]).0, street);
+        let (at, into) = Fx::debris_anchor(&left, hidden, &[]);
+        let (x, y) = left.screen(at).unwrap();
+        assert!((0.0..left.limit).contains(&x) && (0.0..800.0).contains(&y));
+        assert!(at.z > lo.y && at.z < hi.y && into.z.abs() > 0.5);
+        let (kept, _) = Fx::debris_anchor(&right, hidden, &[]);
+        assert_eq!(kept, Vec3::new(hidden.x, hidden.y, lo.y + 1.5));
+        assert_ne!(at, kept, "the same facade should move with the live camera");
+        assert!(left.level(left.eye + left.fwd * 25.0) > left.level(left.eye + left.fwd * 8.0));
+    }
+
+    #[test]
+    fn facade_dust_stays_below_the_hud_and_grows() {
+        let camera = super::super::frame_camera(Vec3::new(3.0, 3.0, 18.0), Vec3::new(3.0, 1.0, 0.0), 1.1, 0.0);
+        let cam = DebrisCamera::new(&camera, 1.6, 0.3);
+        let mut fx = Fx {
+            pools: Vec::new(),
+            parts: Vec::new(),
+            ripples: Vec::new(),
+            fields: Vec::new(),
+            windups: Vec::new(),
+            blasts: Vec::new(),
+            flares: Vec::new(),
+            units: HashMap::new(),
+            burn_sites: Vec::new(),
+            city_seen: 0.0,
+            camera: Some(cam),
+            beacons: Vec::new(),
+            big_beacons: false,
+            rng: Rng::new(1),
+            t: 0.0,
+        };
+        let fighter = Vec3::new(3.0, 0.0, 3.0);
+        for y in [1.0, 2.3, 4.0, 6.0, 12.0] {
+            fx.parts.clear();
+            let at = Vec3::new(3.0, y, 0.5);
+            let (_, height, _) = cam.dust_plume(at, Vec3::Z, 2);
+            assert!((0.0..=2.6 * FACADE_SCALE[2]).contains(&height));
+            fx.facade_burst(at, Vec3::Z, 2, &cam, &[fighter]);
+            let dust: Vec<_> = fx.parts.iter().filter(|p| p.kind == Kind::Puff).collect();
+            assert!(!dust.is_empty());
+            for p in dust {
+                assert_eq!(p.life, 1.5);
+                let mut previous = 0;
+                for i in 0..=10 {
+                    let k = i as f32 / 10.0;
+                    let size = facade_dust_size(p.size, k);
+                    assert!(size >= previous);
+                    previous = size;
+                    let center = p.pos + p.vel * (p.life * k);
+                    let radius = FACADE_DUST_R[size];
+                    assert!(!cam.dust_covers_fighter(center, radius, fighter));
+                    for dir in [cam.up, -cam.up, cam.right, -cam.right, cam.fwd, -cam.fwd] {
+                        let (_, screen_y) = cam.screen(center + dir * radius).unwrap();
+                        assert!(screen_y >= DUST_HUD_BOTTOM - 0.1, "dust at y={y} reaches {screen_y}");
+                    }
+                }
+                assert!(FACADE_DUST_R[facade_dust_size(p.size, 0.0)] < FACADE_DUST_R[p.size]);
+            }
+        }
+        let max = FACADE_DUST_R.len() - 1;
+        let mut previous = facade_dust_size(max, 0.0);
+        assert!(previous < max);
+        for i in 1..=15 {
+            let size = facade_dust_size(max, i as f32 / 15.0);
+            assert!(size >= previous && size <= max);
+            previous = size;
+        }
+        assert_eq!(previous, max);
+
+        let eva = Vec3::new(3.0, 0.0, 5.0);
+        assert!(cam.dust_covers_fighter(Vec3::new(3.0, 2.0, 7.0), 0.8, eva));
+        assert!(!cam.dust_covers_fighter(Vec3::new(3.0, 2.0, 0.5), 0.8, eva));
+        assert!(!cam.dust_covers_fighter(Vec3::new(9.0, 2.0, 7.0), 0.8, eva));
     }
 
     #[test]
