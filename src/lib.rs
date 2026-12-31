@@ -284,6 +284,8 @@ struct Game {
     window: Window,
     egui_state: egui_winit::State,
     mission: Mission,
+    /// Records kept in memory across mission resets.
+    base: base::Base,
     arena: render::Arena,
     view_mode: render::ViewMode,
     selected_player: u32,
@@ -449,6 +451,7 @@ impl Game {
             window,
             egui_state,
             mission,
+            base: base::Base::new(),
             arena,
             view_mode,
             selected_player: 0,
@@ -893,6 +896,8 @@ impl Game {
                 });
             let (view, limb) = (self.view_mode, self.selected_limb);
             self.magi.show(egui_ctx, &self.mission, view, self.selected_player, self.selected_enemy, limb, dt);
+            self.magi.record_result(&mut self.base, &self.mission);
+            hud::Magi::show_command(egui_ctx, view, &self.base);
         });
 
         if let Some(action) = hud_action {
@@ -1148,6 +1153,8 @@ impl Game {
             }
             ui::HudAction::Reset => {
                 self.mission = Mission::new_skirmish();
+                self.base.begin_mission();
+                self.magi.reset_phases();
                 self.magi.clear_plan();
                 self.selected_player = 0;
                 self.selected_enemy = 10;
