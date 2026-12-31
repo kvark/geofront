@@ -6,6 +6,22 @@ use crate::units::{
 };
 use glam::IVec2;
 
+/// Read-only result of one strike, from the attacker's stand and facing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StrikeOutcome {
+    /// Damage before AT Field absorption, as computed for resolution.
+    pub damage: f32,
+    /// Chance the order is carried out and is not absorbed, 0..1.
+    pub hit_chance: f32,
+    pub blocked: bool,
+    pub crit: bool,
+    pub crit_chance: f32,
+    pub refused: bool,
+    pub core_strike: bool,
+    pub core_pilot_name: String,
+    pub sync_tag: String,
+}
+
 #[derive(Debug)]
 pub struct Grid {
     pub width: i32,
@@ -271,16 +287,14 @@ impl Mission {
                     return Err("Not this team's turn".into());
                 }
 
-                let (attacker_pos, facing, firepower, name, range, destroyed, pilot_id) = {
+                let (attacker_pos, facing, name, range, destroyed) = {
                     let a = self.mech(attacker_id).ok_or("Unknown attacker")?;
                     (
                         a.position,
                         a.facing,
-                        a.firepower(),
                         a.name.clone(),
                         a.attack_range(),
                         a.destroyed,
-                        a.pilot_id,
                     )
                 };
                 if destroyed {
@@ -308,72 +322,14 @@ impl Mission {
                 if dist > range {
                     return Err("Out of range".into());
                 }
-                let look = facing.delta();
-                let toward = IVec2::new(
-                    (tpos.x - attacker_pos.x).signum(),
-                    (tpos.y - attacker_pos.y).signum(),
-                );
-                let flanked = look != toward && dist > 0;
-                let mut dmg = (25.0 * firepower).max(5.0);
-                if !flanked {
-                    dmg *= 1.15;
-                }
-
-                // Pilot–mech sync: high sync buffs damage / opens crits; low sync weakens.
-                // High sync + Angel target: proportional core-strike bonus (pattern sight).
-                let target_is_angel = self
-                    .mech(target_id)
-                    .map(|t| t.alien.is_some())
-                    .unwrap_or(false);
-                let mut sync_tag = String::new();
-                let mut crit_hit = false;
-                let mut core_strike = false;
-                let mut core_pilot_name = String::new();
-                if matches!(team, Team::Player) {
-                    if let Some(pid) = pilot_id {
-                        if let Some(pilot) = self.pilot(pid) {
-                            let mult = pilot.sync_damage_mult();
-                            dmg *= mult;
-                            let crit_chance = pilot.sync_crit_chance();
-                            let roll = Self::sync_roll(self.turn, attacker_id);
-                            let crit = crit_chance > 0.0 && roll < crit_chance;
-                            if crit {
-                                crit_hit = true;
-                                dmg *= SYNC_CRIT_MULT;
-                            }
-                            let mut core_mult = 1.0;
-                            if target_is_angel && pilot.can_see_core() {
-                                core_mult = pilot.core_strike_mult();
-                                dmg *= core_mult;
-                                core_strike = true;
-                                core_pilot_name = pilot.name.clone();
-                            }
-                            let sync_pct = (pilot.sync * 100.0).round();
-                            sync_tag = match (pilot.sync_band(), crit, core_strike) {
-                                (_, true, true) => {
-                                    format!(
-                                        " — CRIT CORE STRIKE (sync {sync_pct:.0}%, ×{core_mult:.2})"
-                                    )
-                                }
-                                (_, true, false) => {
-                                    format!(" — CRIT (sync {sync_pct:.0}%)")
-                                }
-                                (SyncBand::High, false, true) => {
-                                    format!(
-                                        " (high sync ×{mult:.2}, core ×{core_mult:.2})"
-                                    )
-                                }
-                                (SyncBand::High, false, false) => {
-                                    format!(" (high sync ×{mult:.2})")
-                                }
-                                (SyncBand::Low, false, _) => {
-                                    format!(" (low sync ×{mult:.2})")
-                                }
-                                (SyncBand::Mid, false, _) => String::new(),
-                            };
-                        }
-                    }
-                }
+                let outcome = self
+                    .strike_outcome(attacker_id, target_id, attacker_pos, facing)
+                    .ok_or("Unknown attacker")?;
+                let dmg = outcome.damage;
+                let crit_hit = outcome.crit;
+                let core_strike = outcome.core_strike;
+                let core_pilot_name = outcome.core_pilot_name;
+                let sync_tag = outcome.sync_tag;
 
                 self.pending_fx.push(CombatFx::Strike {
                     attacker_id,
@@ -383,7 +339,7 @@ impl Mission {
                 let sync_pilot = self
                     .mech(target_id)
                     .and_then(|m| m.pilot_id)
-                    .or(pilot_id);
+                    .or_else(|| self.mech(attacker_id).and_then(|m| m.pilot_id));
                 let sync_pct = |m: &Self| {
                     sync_pilot
                         .and_then(|id| m.pilot(id))
@@ -505,6 +461,117 @@ impl Mission {
             }
         }
         Ok(ApplyResult::Done)
+    }
+
+
+    /// Pure strike calculation shared by attack resolution and the battle preview.
+    ///
+    /// `from` and `facing` are the attacker's stand and facing, which may be a
+    /// planned tile rather than the current one. Deterministic rolls are
+    /// evaluated here and nothing is mutated. Callers that resolve an attack
+    /// still run the refuse check first, so `order_roll` happens before
+    /// `sync_roll`, matching the previous order. After that check
+    /// `pending_refuse` is already cleared, so the preview-only refuse roll
+    /// below is not taken during resolution.
+    pub fn strike_outcome(
+        &self,
+        attacker: u32,
+        target: u32,
+        from: IVec2,
+        facing: Facing,
+    ) -> Option<StrikeOutcome> {
+        let attacker_unit = self.mech(attacker)?;
+        let target_unit = self.mech(target)?;
+        let dist = Grid::manhattan(from, target_unit.position);
+        let look = facing.delta();
+        let toward = IVec2::new(
+            (target_unit.position.x - from.x).signum(),
+            (target_unit.position.y - from.y).signum(),
+        );
+        let flanked = look != toward && dist > 0;
+        let mut dmg = (25.0 * attacker_unit.firepower()).max(5.0);
+        if !flanked {
+            dmg *= 1.15;
+        }
+
+        let target_is_angel = target_unit.alien.is_some();
+        let mut sync_tag = String::new();
+        let mut crit_hit = false;
+        let mut crit_chance = 0.0;
+        let mut core_strike = false;
+        let mut core_pilot_name = String::new();
+        if matches!(attacker_unit.team, Team::Player) {
+            if let Some(pid) = attacker_unit.pilot_id {
+                if let Some(pilot) = self.pilot(pid) {
+                    let mult = pilot.sync_damage_mult();
+                    dmg *= mult;
+                    crit_chance = pilot.sync_crit_chance();
+                    let roll = Self::sync_roll(self.turn, attacker);
+                    let crit = crit_chance > 0.0 && roll < crit_chance;
+                    if crit {
+                        crit_hit = true;
+                        dmg *= SYNC_CRIT_MULT;
+                    }
+                    let mut core_mult = 1.0;
+                    if target_is_angel && pilot.can_see_core() {
+                        core_mult = pilot.core_strike_mult();
+                        dmg *= core_mult;
+                        core_strike = true;
+                        core_pilot_name = pilot.name.clone();
+                    }
+                    let sync_pct = (pilot.sync * 100.0).round();
+                    sync_tag = match (pilot.sync_band(), crit, core_strike) {
+                        (_, true, true) => {
+                            format!(
+                                " — CRIT CORE STRIKE (sync {sync_pct:.0}%, ×{core_mult:.2})"
+                            )
+                        }
+                        (_, true, false) => {
+                            format!(" — CRIT (sync {sync_pct:.0}%)")
+                        }
+                        (SyncBand::High, false, true) => {
+                            format!(
+                                " (high sync ×{mult:.2}, core ×{core_mult:.2})"
+                            )
+                        }
+                        (SyncBand::High, false, false) => {
+                            format!(" (high sync ×{mult:.2})")
+                        }
+                        (SyncBand::Low, false, _) => {
+                            format!(" (low sync ×{mult:.2})")
+                        }
+                        (SyncBand::Mid, false, _) => String::new(),
+                    };
+                }
+            }
+        }
+
+        let mut refused = false;
+        let mut hit_chance = 1.0;
+        if matches!(attacker_unit.team, Team::Player) {
+            if let Some(pilot) = attacker_unit.pilot_id.and_then(|id| self.pilot(id)) {
+                if pilot.pending_refuse {
+                    let chance = pilot.refuse_chance();
+                    refused = chance > 0.0 && Self::order_roll(self.turn, attacker) < chance;
+                    hit_chance = (1.0 - chance).clamp(0.0, 1.0);
+                }
+            }
+        }
+        let blocked = target_unit.at_field > 0;
+        if blocked || refused {
+            hit_chance = 0.0;
+        }
+        Some(StrikeOutcome {
+            damage: dmg,
+            hit_chance,
+            blocked,
+            crit: crit_hit,
+            crit_chance,
+            refused,
+            core_strike,
+            core_pilot_name,
+            sync_tag,
+        })
     }
 
     /// Deterministic 0–1 roll so tests and autoplay stay repeatable.

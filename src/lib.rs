@@ -269,6 +269,12 @@ fn dusk_raster_config(mode: render::ViewMode) -> blade_render::RasterConfig {
 
 struct QuitEvent;
 
+/// Fraction of the window width covered by the 360-point side HUD.
+/// Uses egui's pixels-per-point, which is the scale the panel is laid out in.
+fn hud_frac(pixels_per_point: f32, width_px: f32) -> f32 {
+    (360.0 * pixels_per_point / width_px.max(1.0)).clamp(0.0, 0.8)
+}
+
 /// Autoplay (lavapipe smoke) plays animations and turn pacing this much
 /// faster than real time. Combat resolution is unchanged.
 const AUTOPLAY_TIME_SCALE: f32 = 1.6;
@@ -809,7 +815,7 @@ impl Game {
                     self.arena.camera_punch(),
                     render::CamView {
                         aspect,
-                        hud_frac: (360.0 * self.window.scale_factor() as f32 / w).clamp(0.0, 0.5),
+                        hud_frac: hud_frac(self.egui_state.egui_ctx().pixels_per_point(), w),
                         push_in: self.magi.push_in(),
                         cross: self.arena.cross_pos(),
                         cross_age: self.arena.cross_age(),
@@ -817,7 +823,7 @@ impl Game {
                     dt,
                 )
             };
-            let hud_frac = (360.0 * self.egui_state.egui_ctx().pixels_per_point() / w).clamp(0.0, 0.8);
+            let hud_frac = hud_frac(self.egui_state.egui_ctx().pixels_per_point(), w);
             self.arena.set_debris_camera(&cam, aspect, hud_frac);
         }
         self.arena
@@ -840,7 +846,7 @@ impl Game {
                     let w = size.width.max(1) as f32;
                     render::CamView {
                         aspect: w / size.height.max(1) as f32,
-                        hud_frac: (360.0 * self.window.scale_factor() as f32 / w).clamp(0.0, 0.5),
+                        hud_frac: hud_frac(self.egui_state.egui_ctx().pixels_per_point(), w),
                         push_in: self.magi.push_in(),
                         cross: self.arena.cross_pos(),
                         cross_age: self.arena.cross_age(),
@@ -854,6 +860,9 @@ impl Game {
         self.magi.set_cross(self.arena.cross_pos().is_some());
         // After set_cross: the first cross frame counts as a kill-camera frame.
         self.magi.set_camera(&hud_camera);
+        let ppp = self.egui_state.egui_ctx().pixels_per_point().max(0.1);
+        let pointer = self.last_cursor.map(|(x, y)| egui::pos2(x / ppp, y / ppp));
+        self.magi.set_pointer(pointer, self.selected_limb);
         let raw_input = self.egui_state.take_egui_input(&self.window);
         let egui_context = self.egui_state.egui_ctx().clone();
 
@@ -912,7 +921,7 @@ impl Game {
                     let w = size.width.max(1) as f32;
                     render::CamView {
                         aspect: w / size.height.max(1) as f32,
-                        hud_frac: (360.0 * self.window.scale_factor() as f32 / w).clamp(0.0, 0.5),
+                        hud_frac: hud_frac(self.egui_state.egui_ctx().pixels_per_point(), w),
                         push_in: self.magi.push_in(),
                         cross: self.arena.cross_pos(),
                         cross_age: self.arena.cross_age(),
