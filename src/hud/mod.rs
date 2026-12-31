@@ -61,6 +61,8 @@ pub struct Magi {
     /// Cursor in egui points, if it is over the window.
     pointer: Option<Pos2>,
     limb_label: &'static str,
+    plan: feel::PlannedMove,
+    plan_selected: Option<u32>,
 }
 
 struct Vote {
@@ -96,6 +98,8 @@ impl Magi {
             demo_chain: std::env::var_os("GEOFRONT_STAMP_DEMO").is_some(),
             pointer: None,
             limb_label: "TORSO",
+            plan: feel::PlannedMove::default(),
+            plan_selected: None,
         }
     }
 
@@ -186,6 +190,10 @@ impl Magi {
         self.limb_label = readout::limb_label(limb);
     }
 
+    pub fn clear_plan(&mut self) {
+        self.plan.clear();
+    }
+
     pub fn set_camera(&mut self, cam: &blade_engine::FrameCamera) {
         let o = cam.transform.orientation;
         let q = Quat::from_xyzw(o.v.x, o.v.y, o.v.z, o.s);
@@ -229,6 +237,10 @@ impl Magi {
         self.readouts.tick(if cut || banner_up || self.phases.wipe_visible() { 0.0 } else { dt });
         self.phases.observe(mission, dt, cut || banner_up || self.cross_up);
         let battle = view == ViewMode::Battle;
+        if self.plan_selected.is_some_and(|old| old != player) {
+            self.plan.clear();
+        }
+        self.plan_selected = Some(player);
         let angels = mission.living_mechs(Team::Enemy).filter(|m| m.alien.is_some()).count();
         if battle && (!self.was_battle || angels > self.angels) && angels > 0 {
             self.pattern_t = PATTERN_SECS;
@@ -254,6 +266,7 @@ impl Magi {
             art.step(ctx);
         }
         if !battle {
+            self.plan.clear();
             return;
         }
 
@@ -272,6 +285,23 @@ impl Magi {
         // text is tessellated here (not by egui) with the atlas size at that
         // moment. Paint once clipped away to lay out every glyph, then for real,
         // so no mesh is built with a stale atlas size (garbled labels).
+        let hidden = self.phases.result_visible()
+            || self.full_frame()
+            || self.cross_up
+            || self.cutin.remaining() > 0.0;
+        let hover = if hidden {
+            feel::PlanHover::Ignore
+        } else {
+            match (self.pointer, self.camera) {
+                (Some(cursor), Some((eye, q, fov))) if view_rect.contains(cursor) => {
+                    let project = |w: Vec3| self.project(screen, w);
+                    feel::PlanHover::Tile(feel::pick_hover(eye, q, fov, screen, cursor, mission, &project))
+                }
+                _ => feel::PlanHover::Ignore,
+            }
+        };
+        self.plan.update(mission, player, self.pointer, hover, dt);
+
         let args = (mission, screen, view_rect, player, enemy, limb, angels, s);
         self.paint(&painter.with_clip_rect(Rect::NOTHING), args);
         self.paint(&painter, args);
@@ -293,7 +323,7 @@ impl Magi {
             // The panel has nothing to say during a kill (it would sit on
             // RESOLUTION PENDING): hide it until the cross is gone.
             if !self.cross_up {
-                let votes = votes(mission, player, enemy, limb);
+                let votes = votes(mission, player, enemy, limb, &self.plan);
                 self.magi_panel(painter, view_rect, &votes, mission, s);
             }
         }
@@ -336,6 +366,7 @@ impl Magi {
                     mission,
                     selected: player,
                     hover,
+                    plan: &self.plan,
                     limb_label: self.limb_label,
                 },
             );
@@ -752,8 +783,8 @@ fn tag_text(mission: &Mission, m: &Mech) -> (String, String) {
 
 /// MAGI verdict on "selected unit attacks selected target at limb".
 /// MELCHIOR weighs reach, BALTHASAR the pilot, CASPER the expected effect.
-/// Read-only: mirrors the combat numbers, never changes them.
-fn votes(mission: &Mission, player: u32, enemy: u32, limb: LimbKind) -> [Vote; 3] {
+/// Read-only: uses the same strike outcome and stand as the attack card.
+fn votes(mission: &Mission, player: u32, enemy: u32, limb: LimbKind, plan: &feel::PlannedMove) -> [Vote; 3] {
     let mut v = [
         Vote { name: "MELCHIOR", num: 1, ok: None, line: "--".into() },
         Vote { name: "BALTHASAR", num: 2, ok: None, line: "--".into() },
@@ -769,29 +800,29 @@ fn votes(mission: &Mission, player: u32, enemy: u32, limb: LimbKind) -> [Vote; 3
         }
         return v;
     }
-    let dist = Grid::manhattan(a.position, t.position);
+    let (from, facing) = plan.stand(mission, a);
+    let dist = Grid::manhattan(from, t.position);
     let range = a.attack_range();
     v[0].ok = Some(dist <= range && a.can_act());
     v[0].line = if a.can_act() { format!("RANGE {dist}/{range}") } else { "ACTED".into() };
     let pilot = a.pilot_id.and_then(|id| mission.pilot(id));
-    let (refuse, stress, mult) = pilot.map_or((0.0, 0.0, 1.0), |p| (p.refuse_chance(), p.stress, p.sync_damage_mult()));
+    let (refuse, stress) = pilot.map_or((0.0, 0.0), |p| (p.refuse_chance(), p.stress));
     v[1].ok = Some(refuse < 0.15 && stress < 0.75);
     v[1].line = if refuse > 0.0 {
         format!("REFUSE RISK {:.0}%", refuse * 100.0)
     } else {
         format!("STRESS {:.0}%", stress * 100.0)
     };
-    let toward = (t.position - a.position).signum();
-    let mut dmg = (25.0 * a.firepower()).max(5.0) * mult;
-    if a.facing.delta() == toward {
-        dmg *= 1.15;
-    }
+    let outcome = mission.strike_outcome(player, enemy, from, facing);
     if t.at_field > 0 {
         v[2].ok = Some(false);
         v[2].line = format!("AT FIELD {}/{}", t.at_field, t.at_field_max());
     } else {
         v[2].ok = Some(true);
-        v[2].line = format!("DMG {dmg:.0} · {}", limb.to_string().to_uppercase());
+        v[2].line = match outcome {
+            Some(o) => format!("DMG {} · {}", o.damage.round() as u32, limb.to_string().to_uppercase()),
+            None => "--".into(),
+        };
     }
     v
 }
