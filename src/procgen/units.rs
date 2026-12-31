@@ -1166,6 +1166,12 @@ pub fn build(kind: UnitKind) -> Rig {
     }
 }
 
+/// Same rig, uniformly scaled. Used for the underground launch Eva, which
+/// otherwise reads too small inside the distant shaft.
+pub fn build_scaled(kind: UnitKind, k: f32) -> Rig {
+    build(kind).scaled(k)
+}
+
 // ---------------------------------------------------------------- Smooth Motion & Posing
 
 /// Inputs to pose(), driven every frame by render/mod.rs.
