@@ -360,6 +360,124 @@ fn fill_tile(p: &Painter, pts: &[Pos2], fill: Color32, stroke: Color32) {
     ));
 }
 
+/// Approximate screen bounds of every living unit, including its body and weapons.
+fn unit_screen_footprints(
+    mission: &Mission,
+    project: &dyn Fn(Vec3) -> Option<Pos2>,
+) -> Vec<Rect> {
+    mission
+        .mechs
+        .iter()
+        .filter(|m| !m.destroyed)
+        .filter_map(|m| {
+            let base = cell_to_world(m.position);
+            let radius = CELL * 0.55;
+            let mut points = Vec::new();
+            for dx in [-radius, radius] {
+                for dz in [-radius, radius] {
+                    for height in [0.0, 6.0] {
+                        if let Some(p) = project(base + Vec3::new(dx, height, dz)) {
+                            points.push(p);
+                        }
+                    }
+                }
+            }
+            (!points.is_empty()).then(|| Rect::from_points(&points))
+        })
+        .collect()
+}
+
+/// Place the planned-destination label beyond the facing arrow or around the
+/// tile, choosing the nearest preferred spot that avoids units and HUD panels.
+fn planned_label_rect(
+    mission: &Mission,
+    project: &dyn Fn(Vec3) -> Option<Pos2>,
+    view: Rect,
+    s: f32,
+    stand: IVec2,
+    facing: Facing,
+    size: Vec2,
+) -> Option<Rect> {
+    let center = project(cell_to_world(stand) + Vec3::Y * 0.1)?;
+    let d = facing.delta();
+    let tip = project(
+        cell_to_world(stand) + Vec3::new(d.x as f32, 0.2, d.y as f32) * (CELL * 0.7),
+    );
+    let mut candidates = Vec::new();
+    let along = |origin: Pos2, dir: Vec2, gap: f32| {
+        let extent = dir.x.abs() * size.x * 0.5 + dir.y.abs() * size.y * 0.5;
+        Rect::from_center_size(origin + dir * (extent + gap), size)
+    };
+    if let Some(tip) = tip {
+        let delta = tip - center;
+        if delta.length_sq() > 0.01 {
+            candidates.push(along(tip, delta.normalized(), 8.0 * s));
+        }
+    }
+    if let Some(corners) = project_tile(project, stand) {
+        let tile = Rect::from_points(&corners);
+        candidates.push(Rect::from_center_size(
+            Pos2::new(tile.center().x, tile.max.y + size.y * 0.5 + 6.0 * s),
+            size,
+        ));
+        candidates.push(Rect::from_center_size(
+            Pos2::new(tile.max.x + size.x * 0.5 + 6.0 * s, tile.center().y),
+            size,
+        ));
+        candidates.push(Rect::from_center_size(
+            Pos2::new(tile.min.x - size.x * 0.5 - 6.0 * s, tile.center().y),
+            size,
+        ));
+        candidates.push(Rect::from_center_size(
+            Pos2::new(tile.center().x, tile.min.y - size.y * 0.5 - 6.0 * s),
+            size,
+        ));
+    }
+    for ring in 1..=8 {
+        let radius = (45.0 + 30.0 * ring as f32) * s;
+        for step in 0..16 {
+            let angle = step as f32 * std::f32::consts::TAU / 16.0;
+            candidates.push(Rect::from_center_size(
+                center + Vec2::new(angle.cos(), angle.sin()) * radius,
+                size,
+            ));
+        }
+    }
+
+    let mut obstacles = unit_screen_footprints(mission, project);
+    // MAGI panel and the gauges along the bottom of the battlefield.
+    obstacles.push(Rect::from_min_size(view.min, Vec2::new(215.0, 155.0) * s));
+    obstacles.push(Rect::from_min_max(
+        Pos2::new(view.min.x, view.max.y - 135.0 * s),
+        Pos2::new(view.min.x + 300.0 * s, view.max.y),
+    ));
+    let bounds = view.shrink(4.0);
+    let mut best: Option<(f32, Rect)> = None;
+    for rect in candidates {
+        if !bounds.contains_rect(rect) {
+            continue;
+        }
+        let overlap: f32 = obstacles
+            .iter()
+            .map(|o| {
+                let i = rect.intersect(o.expand(3.0 * s));
+                if i.width() > 0.0 && i.height() > 0.0 {
+                    i.width() * i.height()
+                } else {
+                    0.0
+                }
+            })
+            .sum();
+        if overlap == 0.0 {
+            return Some(rect);
+        }
+        if best.map_or(true, |(score, _)| overlap < score) {
+            best = Some((overlap, rect));
+        }
+    }
+    best.map(|(_, rect)| rect)
+}
+
 pub struct FeelView<'a> {
     pub mission: &'a Mission,
     pub selected: u32,
@@ -470,9 +588,12 @@ pub fn draw_field(
                     FontId::monospace(11.0 * s),
                     Color32::from_rgb(255, 220, 130),
                 );
-                let rect = Rect::from_center_size(
-                    at + Vec2::new(0.0, 26.0 * s),
-                    galley.size() + Vec2::new(10.0, 4.0) * s,
+                let size = galley.size() + Vec2::new(10.0, 4.0) * s;
+                if let Some(rect) = planned_label_rect(mission, project, view, s, stand, facing, size) {
+                let anchor = rect.clamp(at);
+                p.line_segment(
+                    [at, anchor],
+                    Stroke::new(1.2 * s, AMBER),
                 );
                 p.rect_filled(rect, 3.0 * s, Color32::from_rgba_unmultiplied(20, 12, 4, 225));
                 p.rect_stroke(rect, 3.0 * s, Stroke::new(1.2_f32, AMBER), egui::StrokeKind::Inside);
@@ -481,6 +602,7 @@ pub fn draw_field(
                     galley,
                     Color32::from_rgb(255, 220, 130),
                 );
+                }
             }
         }
     }
@@ -907,5 +1029,74 @@ mod tests {
         let moved = Some(Pos2::new(300.0, 300.0));
         p.update(&mission, 0, moved, PlanHover::Tile(Some(goal)), 0.1);
         assert_eq!(p.destination(), Some(goal));
+    }
+
+    #[test]
+    fn magi_follows_hovered_angel_and_falls_back_to_selected_target() {
+        let mut mission = Mission::new_skirmish();
+        let selected = 10;
+        let mut plan = PlannedMove::default();
+        let goal = IVec2::new(3, 4);
+        hover_tile(&mut plan, &mission, 0, goal);
+        let mass = mission.mech(11).unwrap().position;
+        hover_tile(&mut plan, &mission, 0, mass);
+
+        let target = super::super::magi_target(&mission, selected, Some(mass));
+        assert_eq!(target, 11);
+        assert_eq!(super::super::magi_target_name(&mission, target), "TARGET  MASS");
+        let v = super::super::votes(&mission, 0, target, LimbKind::Torso, &plan);
+        assert_eq!(v[0].line, "RANGE 3/4");
+        assert_eq!(v[0].ok, Some(true));
+        assert_eq!(v[2].ok, Some(false));
+        assert!(v[2].line.starts_with("AT FIELD"));
+
+        // Without an AT Field, MAGI damage matches the shared strike outcome.
+        mission.mech_mut(11).unwrap().at_field = 0;
+        let unit = mission.mech(0).unwrap();
+        let (from, facing) = plan.stand(&mission, unit);
+        let outcome = mission.strike_outcome(0, 11, from, facing).unwrap();
+        let v = super::super::votes(&mission, 0, target, LimbKind::Torso, &plan);
+        assert_eq!(v[2].line, format!("DMG {} · TORSO", outcome.damage.round() as u32));
+        assert_eq!(v[2].ok, Some(true));
+
+        // With no plan, the hovered Angel is evaluated from the current tile.
+        let current = PlannedMove::default();
+        let v = super::super::votes(&mission, 0, target, LimbKind::Torso, &current);
+        assert_eq!(v[0].line, "RANGE 5/4");
+        assert_eq!(v[0].ok, Some(false));
+        let unit = mission.mech(0).unwrap();
+        let outcome = mission
+            .strike_outcome(0, 11, unit.position, unit.facing)
+            .unwrap();
+        assert_eq!(v[2].line, format!("DMG {} · TORSO", outcome.damage.round() as u32));
+
+        for hover in [None, Some(goal), Some(IVec2::new(2, 4))] {
+            let target = super::super::magi_target(&mission, selected, hover);
+            assert_eq!(target, selected);
+            assert_eq!(
+                super::super::magi_target_name(&mission, target),
+                "TARGET  SPLINTER"
+            );
+        }
+        let v = super::super::votes(&mission, 0, selected, LimbKind::Torso, &current);
+        assert_eq!(v[0].line, "RANGE 3/4");
+
+        mission.mech_mut(11).unwrap().destroyed = true;
+        assert_eq!(super::super::magi_target(&mission, selected, Some(mass)), selected);
+    }
+
+    #[test]
+    fn planned_label_avoids_unit_footprints_and_stays_in_view() {
+        let mission = Mission::new_skirmish();
+        let project = |w: Vec3| Some(Pos2::new(370.0 + w.x * 30.0, 450.0 + w.z * 15.0 - w.y * 35.0));
+        let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(740.0, 800.0));
+        let stand = IVec2::new(3, 4);
+        let size = Vec2::new(90.0, 20.0);
+        let rect = planned_label_rect(&mission, &project, view, 1.0, stand, Facing::East, size)
+            .expect("label position");
+        assert!(view.contains_rect(rect));
+        for footprint in unit_screen_footprints(&mission, &project) {
+            assert!(!rect.intersects(footprint));
+        }
     }
 }
