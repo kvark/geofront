@@ -111,7 +111,7 @@ class Canvas:
 
 PILOTS = {
     "nori": dict(
-        hair=(18, 28, 58), hair_mid=(36, 56, 102), hair_hi=(126, 164, 214),
+        hair=(7, 10, 22), hair_mid=(12, 19, 39), hair_hi=(29, 44, 78),
         suit=(36, 140, 186), suit_dk=(14, 62, 102), suit_hi=(164, 224, 238),
         eye=(42, 132, 214), eye_dk=(12, 40, 88), long=False,
     ),
