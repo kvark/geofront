@@ -1088,6 +1088,7 @@ dependencies = [
  "web-sys",
  "web-time",
  "winit",
+ "zune-png",
 ]
 
 [[package]]

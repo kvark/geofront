@@ -709,15 +709,6 @@ fn rgba(c: [u8; 3], a: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c[0], c[1], c[2], (a.clamp(0.0, 1.0) * 255.0) as u8)
 }
 
-fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
-    let t = t.clamp(0.0, 1.0);
-    [
-        (a[0] as f32 + (b[0] as f32 - a[0] as f32) * t) as u8,
-        (a[1] as f32 + (b[1] as f32 - a[1] as f32) * t) as u8,
-        (a[2] as f32 + (b[2] as f32 - a[2] as f32) * t) as u8,
-    ]
-}
-
 /// Vertical gradient across a convex polygon.
 fn grad_poly(p: &Painter, pts: Vec<Pos2>, top: Color32, bot: Color32) {
     if pts.len() < 3 {
@@ -787,7 +778,7 @@ fn draw_pilot_banner(p: &Painter, view: Rect, s: f32, card: &Card, slide: f32, c
 
     let bust_h = h * 0.92;
     let origin = Pos2::new(view.min.x + w * 0.20 + dx, view.min.y + h * 0.46);
-    paint_bust(&bp, origin, bust_h, card.pilot_id, strained);
+    draw_portrait(&bp, origin, bust_h, card.pilot_id, strained);
 
     let name = card.pilot.to_uppercase();
     let line = banner_line(card);
@@ -816,263 +807,55 @@ fn draw_pilot_banner(p: &Painter, view: Rect, s: f32, card: &Card, slide: f32, c
     );
 }
 
-struct Look {
-    hair: [u8; 3],
-    hair_hi: [u8; 3],
-    suit: [u8; 3],
-    suit_dk: [u8; 3],
-    eye: [u8; 3],
-    long: bool,
-}
-
-fn look(id: u32) -> Look {
-    if id % 2 == 0 {
-        Look {
-            hair: [28, 36, 68],
-            hair_hi: [92, 120, 176],
-            suit: [46, 150, 196],
-            suit_dk: [18, 72, 112],
-            eye: [70, 168, 240],
-            long: false,
-        }
-    } else {
-        Look {
-            hair: [176, 48, 46],
-            hair_hi: [236, 128, 96],
-            suit: [196, 78, 150],
-            suit_dk: [112, 32, 86],
-            eye: [236, 132, 58],
-            long: true,
-        }
+fn portrait_bytes(pilot_id: u32, strained: bool) -> &'static [u8] {
+    match (pilot_id % 2 == 0, strained) {
+        (true, false) => include_bytes!("../../assets/portraits/nori.png"),
+        (true, true) => include_bytes!("../../assets/portraits/nori-stress.png"),
+        (false, false) => include_bytes!("../../assets/portraits/vesper.png"),
+        (false, true) => include_bytes!("../../assets/portraits/vesper-stress.png"),
     }
 }
 
-fn shade_poly(p: &Painter, pts: Vec<Pos2>, lit: Color32, shade: Color32) {
-    if pts.len() < 3 {
-        return;
-    }
-    let key = |q: Pos2| q.x * 0.8 + q.y * 0.55;
-    let lo = pts.iter().map(|q| key(*q)).fold(f32::INFINITY, f32::min);
-    let hi = pts.iter().map(|q| key(*q)).fold(f32::NEG_INFINITY, f32::max);
-    let mut mesh = epaint::Mesh::default();
-    for q in &pts {
-        let t = if hi > lo { (key(*q) - lo) / (hi - lo) } else { 0.0 };
-        let ch = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t) as u8;
-        mesh.colored_vertex(
-            *q,
-            Color32::from_rgba_unmultiplied(
-                ch(lit.r(), shade.r()),
-                ch(lit.g(), shade.g()),
-                ch(lit.b(), shade.b()),
-                ch(lit.a(), shade.a()),
-            ),
-        );
-    }
-    for i in 1..pts.len() as u32 - 1 {
-        mesh.add_triangle(0, i, i + 1);
-    }
-    p.add(Shape::mesh(mesh));
-}
-
-fn paint_bust(p: &Painter, origin: Pos2, height: f32, pilot_id: u32, strained: bool) {
-    let k = height / 520.0;
-    let lk = look(pilot_id);
-    let at = |x: f32, y: f32| origin + Vec2::new(x * k, y * k);
-    let poly = |pts: &[(f32, f32)]| pts.iter().map(|&(x, y)| at(x, y)).collect::<Vec<_>>();
-    let skin = [248, 216, 192];
-    let skin_sh = [176, 112, 108];
-    let hair = rgba(lk.hair, 1.0);
-    let hair_hi = rgba(lk.hair_hi, 1.0);
-
-    // Back hair. Nori's bob ends in strand cuts so it doesn't read as a helmet.
-    let back: &[(f32, f32)] = if lk.long {
-        &[
-            (-86.0, -140.0), (-16.0, -190.0), (72.0, -166.0), (122.0, -86.0),
-            (136.0, 36.0), (112.0, 176.0), (78.0, 214.0), (90.0, 64.0),
-            (42.0, -70.0), (-74.0, -16.0), (-122.0, 48.0), (-132.0, -36.0),
-        ]
-    } else {
-        &[
-            (-90.0, -112.0), (-28.0, -178.0), (56.0, -170.0), (110.0, -104.0),
-            (116.0, -16.0), (98.0, 10.0), (82.0, 58.0), (62.0, 8.0),
-            (40.0, 62.0), (16.0, 6.0), (-8.0, 60.0), (-34.0, 8.0),
-            (-60.0, 56.0), (-90.0, 12.0), (-126.0, -28.0),
-        ]
+fn decode_portrait(bytes: &[u8]) -> egui::ColorImage {
+    let mut decoder = zune_png::PngDecoder::new(bytes);
+    let pixels = decoder.decode_raw().expect("painted portrait png");
+    let (w, h) = decoder.get_dimensions().expect("painted portrait size");
+    let rgba = match decoder.get_colorspace() {
+        Some(zune_png::zune_core::colorspace::ColorSpace::RGBA) => pixels,
+        Some(zune_png::zune_core::colorspace::ColorSpace::RGB) => pixels
+            .chunks_exact(3)
+            .flat_map(|c| [c[0], c[1], c[2], 255])
+            .collect(),
+        other => panic!("painted portrait colorspace {other:?}"),
     };
-    shade_poly(p, poly(back), hair_hi, hair);
-
-    shade_poly(
-        p,
-        poly(&[
-            (-168.0, 250.0), (-146.0, 166.0), (-74.0, 126.0), (-20.0, 116.0),
-            (42.0, 124.0), (120.0, 152.0), (156.0, 216.0), (168.0, 270.0), (-176.0, 270.0),
-        ]),
-        rgba(mix_rgb(lk.suit, [255, 255, 255], 0.22), 1.0),
-        rgba(lk.suit_dk, 1.0),
-    );
-    shade_poly(
-        p,
-        poly(&[(-32.0, 148.0), (44.0, 144.0), (56.0, 250.0), (-44.0, 252.0)]),
-        rgba([246, 246, 250], 1.0),
-        rgba([176, 184, 200], 1.0),
-    );
-    p.circle_filled(at(8.0, 196.0), 13.0 * k, Color32::from_rgb(214, 46, 42));
-    p.circle_filled(at(4.0, 192.0), 5.0 * k, Color32::from_rgb(255, 170, 150));
-    shade_poly(
-        p,
-        poly(&[(-38.0, 126.0), (48.0, 122.0), (42.0, 150.0), (-34.0, 154.0)]),
-        rgba(lk.suit_dk, 1.0),
-        rgba(mix_rgb(lk.suit_dk, [0, 0, 0], 0.35), 1.0),
-    );
-    shade_poly(
-        p,
-        poly(&[(-18.0, 76.0), (34.0, 72.0), (36.0, 136.0), (-22.0, 140.0)]),
-        rgba(skin, 1.0),
-        rgba(skin_sh, 1.0),
-    );
-
-    // 3/4 head turned toward screen right: centreline and chin sit right,
-    // the near (left) jaw is full, the far (right) jaw falls away sooner.
-    shade_poly(
-        p,
-        poly(&[
-            (-70.0, -76.0), (-18.0, -114.0), (46.0, -106.0), (78.0, -60.0),
-            (84.0, -14.0), (98.0, 10.0), (86.0, 24.0), (74.0, 40.0),
-            (58.0, 66.0), (30.0, 92.0), (-6.0, 76.0), (-48.0, 42.0),
-            (-74.0, 0.0), (-82.0, -36.0),
-        ]),
-        rgba(skin, 1.0),
-        rgba(skin_sh, 1.0),
-    );
-    // Far ear, small, on the turned side.
-    p.add(Shape::convex_polygon(
-        poly(&[(78.0, -16.0), (90.0, -22.0), (92.0, 10.0), (78.0, 16.0)]),
-        rgba(skin_sh, 1.0),
-        st(0.0, Color32::TRANSPARENT),
-    ));
-
-    // Near eye large; far eye narrower and a touch higher.
-    eye(p, at(-16.0, -14.0), 26.0 * k, 16.0 * k, lk.eye, true, strained, k);
-    eye(p, at(52.0, -20.0), 10.0 * k, 9.0 * k, lk.eye, false, strained, k);
-
-    let brow = if strained { 8.0 } else { 0.0 };
-    p.line_segment([at(-46.0, -40.0), at(6.0, -46.0 + brow)], st(4.2 * k, hair));
-    p.line_segment([at(40.0, -46.0 + brow), at(66.0, -40.0)], st(3.0 * k, hair));
-
-    // Nose on the turned side, bridge then a tip pointing right.
-    // Shadow under the profile nose, on the turned side.
-    shade_poly(
-        p,
-        poly(&[(78.0, -2.0), (96.0, 10.0), (86.0, 22.0), (74.0, 18.0)]),
-        rgba([232, 176, 156], 0.15),
-        rgba([168, 104, 98], 0.85),
-    );
-    p.line_segment([at(70.0, 22.0), at(84.0, 24.0)], st(1.8 * k, rgba([150, 88, 86], 0.9)));
-
-    if strained {
-        p.add(Shape::convex_polygon(
-            poly(&[(22.0, 48.0), (54.0, 44.0), (50.0, 62.0), (24.0, 64.0)]),
-            Color32::from_rgb(92, 32, 40),
-            st(1.4 * k, Color32::from_rgb(48, 22, 28)),
-        ));
-        p.line_segment([at(28.0, 52.0), at(48.0, 49.0)], st(1.6 * k, Color32::from_rgb(240, 220, 214)));
-    } else {
-        p.line_segment([at(24.0, 52.0), at(54.0, 47.0)], st(2.4 * k, Color32::from_rgb(150, 64, 70)));
-    }
-
-    // Front hair and bangs, shaded smoothly.
-    let front: &[(f32, f32)] = if lk.long {
-        &[
-            (-74.0, -58.0), (-80.0, -110.0), (-34.0, -158.0), (26.0, -170.0),
-            (80.0, -138.0), (100.0, -74.0), (80.0, -54.0), (64.0, -84.0),
-            (42.0, -64.0), (24.0, -94.0), (4.0, -62.0), (-16.0, -90.0),
-            (-42.0, -60.0), (-56.0, -76.0),
-        ]
-    } else {
-        &[
-            (-80.0, -54.0), (-94.0, -98.0), (-46.0, -152.0), (12.0, -174.0),
-            (70.0, -148.0), (100.0, -92.0), (86.0, -58.0), (68.0, -76.0),
-            (50.0, -58.0), (32.0, -82.0), (10.0, -60.0), (-10.0, -86.0),
-            (-30.0, -58.0), (-48.0, -78.0), (-64.0, -52.0),
-        ]
-    };
-    shade_poly(p, poly(front), hair_hi, hair);
-    if lk.long {
-        shade_poly(
-            p,
-            poly(&[(72.0, -68.0), (100.0, -36.0), (110.0, 74.0), (88.0, 124.0), (76.0, 22.0)]),
-            hair,
-            rgba(mix_rgb(lk.hair, [20, 8, 8], 0.45), 1.0),
-        );
-    } else {
-        // Strand cuts live in the bangs, above the eyes.
-        for (x0, x1) in [(-58.0, -50.0), (-24.0, -16.0), (14.0, 22.0), (48.0, 56.0)] {
-            p.line_segment([at(x0, -128.0), at(x1, -78.0)], st(2.4 * k, rgba(mix_rgb(lk.hair, [0, 0, 0], 0.4), 0.75)));
-        }
-    }
-    p.line_segment(
-        [at(-34.0, -130.0), at(30.0, -144.0)],
-        st(6.0 * k, rgba(mix_rgb(lk.hair_hi, [255, 255, 255], 0.35), 0.55)),
-    );
-
-    for (x, y, flip) in [(-80.0, -76.0, -1.0), (76.0, -84.0, 1.0)] {
-        shade_poly(
-            p,
-            poly(&[
-                (x, y),
-                (x + flip * 28.0, y + 8.0),
-                (x + flip * 24.0, y + 28.0),
-                (x - flip * 2.0, y + 20.0),
-            ]),
-            rgba([236, 64, 52], 1.0),
-            rgba([150, 24, 28], 1.0),
-        );
-        p.circle_filled(at(x + flip * 12.0, y + 14.0), 4.0 * k, Color32::from_rgb(255, 210, 180));
-    }
-
-    if strained {
-        p.line_segment([at(80.0, -64.0), at(86.0, 12.0)], st(5.0 * k, rgba([255, 64, 48], 0.85)));
-        p.line_segment([at(70.0, 18.0), at(42.0, 78.0)], st(4.0 * k, rgba([255, 80, 60], 0.75)));
-        p.line_segment([at(92.0, -118.0), at(110.0, -36.0)], st(4.0 * k, rgba([255, 70, 54], 0.7)));
-        for (x, y, sc) in [(60.0, -4.0, 1.0), (64.0, 22.0, 0.75), (-50.0, 10.0, 0.7)] {
-            p.add(Shape::convex_polygon(
-                poly(&[
-                    (x, y - 10.0 * sc),
-                    (x + 6.0 * sc, y + 2.0 * sc),
-                    (x, y + 10.0 * sc),
-                    (x - 6.0 * sc, y + 2.0 * sc),
-                ]),
-                rgba([186, 226, 255], 0.9),
-                st(1.0 * k, rgba([80, 140, 190], 0.8)),
-            ));
-        }
-    }
+    egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba)
 }
 
-fn eye(p: &Painter, c: Pos2, ew: f32, eh: f32, iris: [u8; 3], lit: bool, strained: bool, k: f32) {
-    let ink = Color32::from_rgb(28, 18, 24);
-    let sclera = if strained { Color32::from_rgb(255, 236, 232) } else { Color32::from_rgb(250, 250, 252) };
-    // Open almond, no outline, so it doesn't read as glasses.
-    p.add(Shape::convex_polygon(
-        vec![
-            c + Vec2::new(-ew, eh * 0.1),
-            c + Vec2::new(-ew * 0.2, -eh * 0.85),
-            c + Vec2::new(ew * 0.7, -eh * 0.55),
-            c + Vec2::new(ew, eh * 0.05),
-            c + Vec2::new(ew * 0.2, eh * 0.7),
-            c + Vec2::new(-ew * 0.55, eh * 0.55),
-        ],
-        sclera,
-        st(0.0, Color32::TRANSPARENT),
-    ));
-    let ir = eh * if lit { 0.72 } else { 0.62 };
-    p.circle_filled(c + Vec2::new(ew * 0.08, eh * 0.02), ir, rgba(iris, 1.0));
-    p.circle_filled(c + Vec2::new(ew * 0.08, eh * 0.06), ir * 0.46, Color32::from_rgb(18, 14, 24));
-    p.circle_filled(c + Vec2::new(-ir * 0.28, -ir * 0.32), ir * if lit { 0.34 } else { 0.22 }, Color32::WHITE);
-    let drop = if strained { eh * 0.32 } else { 0.0 };
-    p.line_segment(
-        [c + Vec2::new(-ew * 1.05, eh * 0.05 + drop), c + Vec2::new(ew * 1.05, -eh * 0.62 + drop * 0.35)],
-        st(if lit { 3.6 * k } else { 2.6 * k }, ink),
+fn portrait_texture(ctx: &egui::Context, pilot_id: u32, strained: bool) -> egui::TextureHandle {
+    let key = egui::Id::new(("painted-portrait", pilot_id % 2, strained));
+    if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(key)) {
+        return tex;
+    }
+    let tex = ctx.load_texture(
+        format!("painted-portrait-{}-{strained}", pilot_id % 2),
+        decode_portrait(portrait_bytes(pilot_id, strained)),
+        egui::TextureOptions::LINEAR,
+    );
+    ctx.data_mut(|d| d.insert_temp(key, tex.clone()));
+    tex
+}
+
+fn draw_portrait(p: &Painter, origin: Pos2, height: f32, pilot_id: u32, strained: bool) {
+    let tex = portrait_texture(p.ctx(), pilot_id, strained);
+    let size = tex.size_vec2();
+    let h = height;
+    let w = h * size.x / size.y.max(1.0);
+    let rect = Rect::from_center_size(origin + Vec2::new(-height * 0.02, -height * 0.06), Vec2::new(w * 0.92, h * 0.92));
+    p.image(
+        tex.id(),
+        rect,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        Color32::WHITE,
     );
 }
 
